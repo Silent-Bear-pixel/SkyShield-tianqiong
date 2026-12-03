@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "minimumUpdaterVersion": 1,
-  "version": "2026.11.27",
-  "revision": "92156a2384760700bc9d11ff56b259a647542c0c",
-  "publishedAt": "2026-11-27T03:23:01.755279+00:00",
-  "notes": "## 简体中文\n\n- 修复长 AI 对话上下文容量估算不一致，以及压缩后续接仍可能触发 `prompt_too_long` 的问题。常规压缩不足时，系统保存私有上下文检查点，保留用户要求和近期完整工具结果，支持后续续接。\n- LLM 激活配置增加明确的编辑入口；保存时保留激活状态及已有密钥，新一轮对话使用更新后的配置。\n- 上下文归档随对应对话或任务清理，并排除在 Git 和 Docker 构建上下文之外。\n- 没有新增数据库迁移；模型真实窗口不足或用户要求本身过长时仍可能出现超限提示。\n\n源码提交 `92156a2384760700bc9d11ff56b259a647542c0c`；四个配套 `linux/amd64` 镜像标签为 `sha-92156a238476`。等待任务结束后，运行 `./update.sh --mode docker` 或 `./update.sh --mode local`。\n\n验证包括 256K 窗口、64 轮工具调用和冷启动续接回归，两种压缩模式、激活配置编辑、类型检查、隔离 PostgreSQL 检查及本地部署。未执行完整生产升级和备份恢复演练。\n\n## English\n\nFixes context size accounting and long-session recovery after compaction, adds a clear edit action for activated model profiles, and excludes private context checkpoints from Git and Docker build contexts. Existing keys and activation are preserved when editing. No database migration is added.\n\nSource revision `92156a2384760700bc9d11ff56b259a647542c0c` has four matching `linux/amd64` images tagged `sha-92156a238476`. Focused long-session, cold-resume, settings and isolated database checks passed. A full production upgrade and backup restoration drill was not performed.\n\nFull Changelog: https://github.com/Vme18000yuan/SkyShield/compare/v2026.11.25...v2026.11.27\n",
+  "version": "2026.12.03",
+  "revision": "c1a7584e03eb1d505bb2f9d13681b713fdd677e0",
+  "publishedAt": "2026-12-03T03:45:33.557728+00:00",
+  "notes": "## 简体中文\n\n- 修复已有 LLM 配置替换 API Key 时保存失败的问题。加密密钥按单个二进制参数写入，模型、上下文窗口、API 地址和代理等设置可一并修改；Key 留空保留原值。\n- 编辑配置在事务内保留当前激活状态，避免旧编辑窗口覆盖更新后的激活选择；名称冲突等失败会整体回滚。新一轮对话使用更新后的配置。\n- 修复日常启动因 Sigstore 信任根服务或环境代理不可用而退出的问题。信任根改为实际验签时加载，实际校验失败仍拒绝安装，不跳过签名验证。\n- 启动失败时显示退出码或信号、对应日志和本次错误原因，并隐藏已知密钥及 URL 凭据；本机健康检查直接访问回环地址，不经过环境代理。\n- 无新增数据库迁移，保留既有数据、密钥和模型配置。\n\n源码提交 `c1a7584e03eb1d505bb2f9d13681b713fdd677e0`；Server、Frontend、Bootstrap、Nginx 配套镜像标签为 `sha-c1a7584e03eb`，平台为 `linux/amd64`。等待当前任务结束后使用 `./update.sh --mode docker` 或 `./update.sh --mode local` 更新。\n\n已通过 LLM 更新 API 端到端与隔离 PostgreSQL 回归、前端编辑测试、类型检查、启动脚本及签名校验并发测试。本次前端镜像使用 Webpack 生产构建。没有执行完整生产升级和备份恢复演练。\n\n## English\n\nFixes existing LLM profile API-key replacement, preserves activation and unchanged credentials, and validates updates through the API and subsequent model calls. Defers Sigstore trust initialization until verification while retaining signature enforcement. Improves native startup diagnostics and makes loopback readiness checks independent of environment proxies. No database migration is added.\n\nAll four `linux/amd64` images are tagged `sha-c1a7584e03eb` for revision `c1a7584e03eb1d505bb2f9d13681b713fdd677e0`. Focused API, database, frontend, startup and signature-verifier checks passed. A full production upgrade and backup restoration drill was not performed.\n\nFull Changelog: https://github.com/Vme18000yuan/SkyShield/compare/v2026.11.27...v2026.12.03\n",
   "images": {
-    "server": "docker.io/solder110/skyshield-server@sha256:14242ef28dba9bbf499c1094ae7c09e661a4b1c4c3f00a6d993968ba45acd1f9",
-    "frontend": "docker.io/solder110/skyshield-frontend@sha256:caee3312b5e12779e54051a8550c67332de4cfbebc07871330ef5a2197d4b336",
-    "bootstrap": "docker.io/solder110/skyshield-bootstrap@sha256:5b27e4ca8f6b4f2321f5b1ec2a80c6f3248ea0231a9331028f0428774c394890",
-    "nginx": "docker.io/solder110/skyshield-nginx@sha256:7a49f3750a1c33aab29e1d331eb416ea565d0d3910cb3929a207f5563d118e31"
+    "server": "docker.io/solder110/skyshield-server@sha256:36544d20970b014f08c02f25cfc10105bb50b99a2567c0c97e16aff706b5599b",
+    "frontend": "docker.io/solder110/skyshield-frontend@sha256:97d19388b24eced1d08d6d6f65fe99127e704bb26b9add4b87e19f243855daa6",
+    "bootstrap": "docker.io/solder110/skyshield-bootstrap@sha256:8c93821da8d43545e32f8e76cf10ee0731ec5f6d7f9ce549bfa2c2231b75c358",
+    "nginx": "docker.io/solder110/skyshield-nginx@sha256:254ffa59b73a3e45699f7c5bf35a525d38ba3388a6b90ff4afcb7a3025dac018"
   }
 }
