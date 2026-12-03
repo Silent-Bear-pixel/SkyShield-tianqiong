@@ -22,6 +22,10 @@
 - 依赖升级由 Go module 的常规安全更新流程管理；升级 ORAS 或 Cosign 时必须重新运行
   Registry pull、signature failure 与 integrity fallback 测试。
 
+第一方 Sigstore 校验器在构造时校验签名策略，在首次实际验签时通过 TUF 获取信任根。
+日常 Server 启动不依赖这次联网请求；获取失败会拒绝验签，后续安装请求可以重新尝试。
+请求遵守调用方取消和有界超时，保留原有 TUF 元数据及签名校验，不回退到失效信任根。
+
 ## Package v2 installation lane
 
 该实现是 Server-only 的唯一 Engine Package 安装 lane：

@@ -51,6 +51,14 @@ The ARTEX default visibility is preserved: `api-recon` is visible to `auto`, `pe
 
 The LLM page reuses ARTEX's cards, profile drawer and five-layer retry editor. Profiles retain existing UUIDs and encrypted API keys; per-profile proxies are encrypted too. Draft profiles may be saved without a key and remain unrunnable. Activation is explicit and an active profile cannot be deleted. Editing a profile preserves activation and an empty key retains its credential.
 
+Existing profiles accept model, endpoint, context-window and credential changes
+in one transaction. A supplied API key replaces its encrypted BYTEA column as a
+single bound value; a blank key omits the credential columns and preserves the
+saved key. Preserve-default edits re-read activation under the tenant lock, so
+an older editor cannot undo a newer selection of the active profile. Conflicting
+names roll back the entire edit. Provider caches are refreshed for subsequent
+runs when the saved profile changes.
+
 Profile options include shared RPS/RPM limits, context window, thinking type and effort, streaming mode, output cap and field, session header, priority, pool exclusion and retry overrides. The runtime keeps a provider and limiter per configuration, reuses ARTEX's failover/circuit-breaker implementation and persists breaker state. Agent binding remains above conversation/task selection and the global profile. A configured system proxy overrides the profile proxy when enabled.
 
 The environment fallback delegates to ARTEX's provider defaults (Anthropic `claude-opus-4-8`, OpenAI `gpt-4o`, Responses `gpt-5`). No credentials are seeded.

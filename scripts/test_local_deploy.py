@@ -1,13 +1,18 @@
 import importlib.util
 import contextlib
 import io
+import json
 import os
 import pathlib
+import signal
 import socket
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 from unittest import mock
 
@@ -18,6 +23,80 @@ SPEC.loader.exec_module(deploy)
 
 
 class LocalDeployTests(unittest.TestCase):
+    def test_start_failure_reports_only_this_attempt_and_redacts_credentials(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            log = root / "local-server.log"
+            log.write_text(json.dumps({"level": "fatal", "msg": "previous failure must not be reported"}) + "\n")
+            secrets = root / "secrets"
+            secrets.mkdir()
+            (secrets / "jwt_secret").write_text("fixture-jwt-secret")
+            fatal = {"level": "fatal", "msg": "load trusted root failed",
+                     "error": "proxyconnect http://user:proxy@password@127.0.0.1:7897 refused; fixture-api-secret; fixture-jwt-secret"}
+            script = "import sys; print(" + repr(json.dumps(fatal)) + ", flush=True); sys.exit(7)"
+            state = {}
+            with mock.patch.object(deploy, "LOGS", root), mock.patch.object(deploy, "STATE", root / "state.json"), \
+                 mock.patch.object(deploy, "SECRETS", secrets), mock.patch.object(deploy, "_children", {}), \
+                 mock.patch.object(deploy, "_diagnostic_secrets", set()):
+                try:
+                    with self.assertRaises(RuntimeError) as raised:
+                        deploy.spawn(state, "server", [sys.executable, "-c", script],
+                                     {"PATH": os.environ.get("PATH", ""), "API_KEY": "fixture-api-secret"}, root)
+                        deploy.wait_for(lambda: False, "Server", timeout=3, process=state["server"])
+                    message = str(raised.exception)
+                    self.assertIn("退出码 7", message)
+                    self.assertIn("load trusted root failed", message)
+                    self.assertIn("127.0.0.1:7897", message)
+                    self.assertIn(str(log), message)
+                    for secret in ("fixture-api-secret", "fixture-jwt-secret", "proxy@password", "previous failure"):
+                        self.assertNotIn(secret, message)
+                finally:
+                    for process in deploy._children.values():
+                        process.wait(timeout=2)
+
+    def test_prior_log_errors_are_not_reused_for_a_new_exit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            log = root / "local-server.log"
+            log.write_text('{"level":"fatal","msg":"old failure"}\n')
+            entry = {"name": "server", "pid": 99, "log_offset": log.stat().st_size, "log_inode": log.stat().st_ino}
+            with log.open("a") as output:
+                output.write('{"level":"info","msg":"new start"}\n')
+            with mock.patch.object(deploy, "LOGS", root), mock.patch.object(deploy, "_children", {99: SimpleNamespace(poll=lambda: 3)}):
+                message = deploy.startup_failure("Server", entry)
+            self.assertIn("退出码 3", message)
+            self.assertNotIn("old failure", message)
+
+    def test_dead_process_cannot_be_mistaken_for_a_ready_service(self):
+        predicate = mock.Mock(return_value=True)
+        with mock.patch.object(deploy, "alive", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "启动后退出"):
+                deploy.wait_for(predicate, "Server", process={"pid": -1})
+        predicate.assert_not_called()
+
+    def test_signal_is_reported_without_automatic_restart(self):
+        with mock.patch.object(deploy, "_children", {99: SimpleNamespace(poll=lambda: -signal.SIGSEGV)}):
+            self.assertIn("SIGSEGV", deploy.startup_failure("Server", {"pid": 99}))
+
+    def test_loopback_health_check_ignores_unavailable_environment_proxy(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+            def log_message(self, *_args):
+                pass
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:1", "http_proxy": "http://127.0.0.1:1",
+                                             "NO_PROXY": "", "no_proxy": ""}):
+                self.assertTrue(deploy.http_ready(server.server_port, "/healthChecks/readiness"))
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=2)
+
     def test_agent_inherits_host_proxy_without_server_credentials(self):
         with mock.patch.dict(os.environ, {"ALL_PROXY": "socks5://127.0.0.1:1080", "no_proxy": ".corp.example",
                                           "DB_PASSWORD": "fixture-only", "TIANQIONG_AI_ENCRYPTION_KEY": "fixture-only"}):

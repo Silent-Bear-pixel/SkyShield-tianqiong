@@ -54,6 +54,9 @@ FRONTEND_PORT = int(os.environ.get("SKYSHIELD_LOCAL_FRONTEND_PORT") or saved_fro
 LISTEN_HOST = "0.0.0.0"
 VERSION = "0.0.1-alpha.229"
 ENGINE_NAMES = ("subdomain_discovery", "port_scan", "website_discovery", "url_collection", "fingerprint_detection", "directory_scan", "screenshot", "nuclei_vulnerability")
+_children = {}
+_diagnostic_secrets = set()
+_local_http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def fail(message):
@@ -178,11 +181,13 @@ def alive(entry):
                 and process_start(entry.get("pid", 0)) == entry["start"])
 
 
-def record(state, name, pid, owned=True):
+def record(state, name, pid, owned=True, log_offset=None, log_inode=None):
+    entry = {"pid": pid, "name": name, "log_offset": log_offset, "log_inode": log_inode}
     start = process_start(pid)
     if not start:
-        fail(f"{name} 启动后立即退出，请查看 {LOGS}")
-    state[name] = {"pid": pid, "start": start, "owned": owned, "boot_id": boot_id()}
+        fail(startup_failure(name, entry, immediate=True))
+    entry.update(start=start, owned=owned, boot_id=boot_id())
+    state[name] = entry
     write_state(state)
 
 
@@ -200,25 +205,101 @@ def free_port(port, host="127.0.0.1"):
 def spawn(state, name, args, env, cwd):
     if alive(state.get(name)):
         return
+    remember_diagnostic_secrets(env)
     with (LOGS / f"local-{name}.log").open("ab") as log:
+        offset, inode = log.tell(), os.fstat(log.fileno()).st_ino
         process = subprocess.Popen([str(item) for item in args], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    record(state, name, process.pid)
+    _children[process.pid] = process
+    record(state, name, process.pid, log_offset=offset, log_inode=inode)
+
+
+def remember_diagnostic_secrets(env):
+    for key, value in env.items():
+        if any(word in key.upper() for word in ("PASSWORD", "SECRET", "TOKEN", "API_KEY")) and not key.endswith("_FILE") and len(value) >= 4:
+            _diagnostic_secrets.add(value)
+    for name in ("db_password", "jwt_secret", "ai_encryption_key"):
+        try:
+            path = SECRETS / name
+            if path.is_file() and not path.is_symlink() and path.stat().st_size <= 16384:
+                value = path.read_text().strip()
+                if value:
+                    _diagnostic_secrets.add(value)
+        except (OSError, UnicodeError):
+            pass
+
+
+def redact_diagnostic(value):
+    for secret in sorted(_diagnostic_secrets, key=len, reverse=True):
+        value = value.replace(secret, "[REDACTED]")
+    value = re.sub(r"(?i)([a-z][a-z0-9+.-]*)://[^\s/]+@", r"\1://[REDACTED]@", value)
+    value = re.sub(r"(?i)((?:api_key|access_token|token|password|secret)=)[^&\s]+", r"\1[REDACTED]", value)
+    return value[:1600]
+
+
+def startup_failure(description, entry, *, immediate=False):
+    message = f"{description} 启动后{'立即' if immediate else ''}退出"
+    child = _children.get(entry.get("pid"))
+    code = child.poll() if child is not None else None
+    if code is not None:
+        if code < 0:
+            try:
+                message += f"（信号 {signal.Signals(-code).name}）"
+            except ValueError:
+                message += f"（退出码 {code}）"
+        else:
+            message += f"（退出码 {code}）"
+    name = entry.get("name")
+    if name not in {"server", "frontend", "agent", "redis", "postgres"}:
+        return message + f"，请查看 {LOGS}"
+    path = LOGS / f"local-{name}.log"
+    message += f"，日志：{path}"
+    offset = entry.get("log_offset")
+    if offset is None:
+        return message
+    try:
+        with path.open("rb") as log:
+            info = os.fstat(log.fileno())
+            if info.st_ino != entry.get("log_inode") or info.st_size < offset:
+                return message
+            log.seek(max(offset, info.st_size - 32768))
+            lines = log.read(32768).decode(errors="replace").splitlines()
+    except OSError:
+        return message
+    errors, fatal = [], []
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except (ValueError, TypeError):
+            if line.startswith(("panic:", "fatal error:", "Failed to load config:", "Error:")):
+                fatal.append(line)
+            continue
+        if not isinstance(item, dict) or item.get("level") not in ("fatal", "panic", "error"):
+            continue
+        detail = "；".join(str(item[key]) for key in ("msg", "error") if item.get(key))
+        (fatal if item.get("level") in ("fatal", "panic") else errors).append(detail)
+    if fatal or errors:
+        message += "\n本次启动原因：" + redact_diagnostic((fatal or errors)[-1])
+    return message
 
 
 def wait_for(predicate, description, timeout=45, process=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if process is not None and not alive(process):
+            fail(startup_failure(description, process))
         if predicate():
+            if process is not None and not alive(process):
+                fail(startup_failure(description, process))
             return
         if process is not None and not alive(process):
-            fail(f"{description} 启动后退出，请查看 {LOGS}")
+            fail(startup_failure(description, process))
         time.sleep(0.5)
     fail(f"等待 {description} 超时，请查看 {LOGS}")
 
 
 def http_ready(port, path):
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=1) as response:
+        with _local_http.open(f"http://127.0.0.1:{port}{path}", timeout=1) as response:
             return response.status < 400
     except (OSError, urllib.error.URLError):
         return False

@@ -24,4 +24,18 @@ describe("editing an activated model", () => {
     fireEvent.click(screen.getByRole("button",{name:/^保存$/}))
     await waitFor(()=>expect(calls.saveLLMProfile).toHaveBeenCalledWith(expect.objectContaining({id:"active-profile",context_window_k:512,api_key:""})))
   })
+  it("submits a replacement key together with the edited model and context window", async () => {
+    render(<ArtexLLMSettings />)
+    fireEvent.click(await screen.findByRole("button",{name:"编辑配置 Active fixture"}))
+    const key=await screen.findByLabelText("API Key")
+    expect(key).toHaveValue("")
+    expect(key).toHaveAttribute("type","password")
+    fireEvent.change(key,{target:{value:"fixture-replacement-key"}})
+    fireEvent.change(screen.getByLabelText("模型"),{target:{value:"updated-model"}})
+    fireEvent.change(screen.getByLabelText("上下文窗口(K)"),{target:{value:"512"}})
+    fireEvent.click(screen.getByRole("button",{name:/^保存$/}))
+    await waitFor(()=>expect(calls.saveLLMProfile).toHaveBeenCalledWith(expect.objectContaining({
+      id:"active-profile",model:"updated-model",context_window_k:512,api_key:"fixture-replacement-key",
+    })))
+  })
 })

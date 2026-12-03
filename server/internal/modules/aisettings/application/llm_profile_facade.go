@@ -134,7 +134,8 @@ func (f *LLMProfileFacade) Save(ctx context.Context, user int, id string, input 
 		encrypted = []byte{}
 	}
 	return f.store.Save(ctx, user, LLMProfile{ID: id, Name: input.Name, Provider: input.Provider, Model: input.Model,
-		BaseURL: input.BaseURL, EncryptedKey: encrypted, IsDefault: input.IsDefault, Options: options, APIKeyHint: hint, EncryptedProxy: encryptedProxy, ReplaceProxy: input.Options != nil}, create)
+		BaseURL: input.BaseURL, EncryptedKey: encrypted, IsDefault: input.IsDefault, PreserveDefault: input.PreserveDefault,
+		Options: options, APIKeyHint: hint, EncryptedProxy: encryptedProxy, ReplaceProxy: input.Options != nil}, create)
 }
 
 func defaultLLMModel(provider string) string {

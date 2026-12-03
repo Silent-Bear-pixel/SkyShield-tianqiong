@@ -130,4 +130,5 @@ func verifyAILLMProfilePostgresContract(t *testing.T, ctx context.Context, db *s
 	if err := facade.Delete(ctx, admin, profile.ID); err != nil {
 		t.Fatal(err)
 	}
+	verifyLLMProfileEditing(ctx, t, db, admin, analyst)
 }

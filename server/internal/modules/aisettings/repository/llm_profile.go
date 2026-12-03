@@ -103,12 +103,18 @@ func (s *LLMProfileStore) Save(ctx context.Context, user int, p settingsapp.LLMP
 			return err
 		}
 		if !create {
-			if _, err := loadProfile(tx, p.ID); err != nil {
+			existing, err := loadProfile(tx, p.ID)
+			if err != nil {
 				return err
+			}
+			// Preserve activation under the same tenant lock as ActivateProfile.
+			// A stale edit must not reactivate a profile after another was selected.
+			if p.PreserveDefault {
+				p.IsDefault = existing.IsDefault
 			}
 		}
 		if p.IsDefault {
-			if err := tx.Exec(`UPDATE ai_llm_profile SET is_default=FALSE WHERE tenant_id=? AND is_default=TRUE`, assetapp.DefaultTenantID).Error; err != nil {
+			if err := tx.Exec(`UPDATE ai_llm_profile SET is_default=FALSE WHERE tenant_id=? AND is_default=TRUE AND id<>?`, assetapp.DefaultTenantID, p.ID).Error; err != nil {
 				return err
 			}
 		}
@@ -117,7 +123,21 @@ func (s *LLMProfileStore) Save(ctx context.Context, user int, p settingsapp.LLMP
 				return err
 			}
 		} else {
-			if err := tx.Exec(`UPDATE ai_llm_profile SET name=?,provider=?,model=?,base_url=?,encrypted_api_key=COALESCE(?,encrypted_api_key),api_key_hint=CASE WHEN ? THEN api_key_hint ELSE ? END,is_default=?,options=?::jsonb,encrypted_proxy_url=CASE WHEN ? THEN ? ELSE encrypted_proxy_url END,updated_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND id=?`, p.Name, p.Provider, p.Model, p.BaseURL, p.EncryptedKey, p.EncryptedKey == nil, p.APIKeyHint, p.IsDefault, raw, p.ReplaceProxy, p.EncryptedProxy, assetapp.DefaultTenantID, p.ID).Error; err != nil {
+			// GORM expands slices passed immediately after '(' in raw expressions.
+			// Bind ciphertext as one BYTEA assignment, not COALESCE([]byte,...).
+			// Omitted credential columns preserve their existing values.
+			changes := map[string]any{
+				"name": p.Name, "provider": p.Provider, "model": p.Model, "base_url": p.BaseURL,
+				"is_default": p.IsDefault, "options": gorm.Expr("?::jsonb", raw),
+				"updated_at": gorm.Expr("CURRENT_TIMESTAMP"),
+			}
+			if p.EncryptedKey != nil {
+				changes["encrypted_api_key"], changes["api_key_hint"] = p.EncryptedKey, p.APIKeyHint
+			}
+			if p.ReplaceProxy {
+				changes["encrypted_proxy_url"] = p.EncryptedProxy
+			}
+			if err := tx.Table("ai_llm_profile").Where("tenant_id=? AND id=?", assetapp.DefaultTenantID, p.ID).Updates(changes).Error; err != nil {
 				return err
 			}
 		}
