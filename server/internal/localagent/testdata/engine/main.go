@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 
 	engine "github.com/yyhuni/lunafox/engine-go/protocol"
@@ -14,9 +15,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Server credential leaked to Engine")
 		os.Exit(1)
 	}
-	if value := os.Getenv("HTTP_PROXY"); value != "" && value != "http://127.0.0.1:1234" {
-		fmt.Fprintln(os.Stderr, "configured proxy was not passed to Engine")
-		os.Exit(1)
+	if value := os.Getenv("HTTP_PROXY"); value != "" {
+		proxy, err := url.Parse(value)
+		if err != nil || proxy.Scheme != "http" || proxy.Hostname() != "127.0.0.1" || proxy.User == nil || proxy.Port() == "" || os.Getenv("HTTPS_PROXY") != value {
+			fmt.Fprintln(os.Stderr, "authenticated proxy pool relay was not passed to Engine")
+			os.Exit(1)
+		}
 	}
 	err := sdk.Run(func(ctx context.Context, snapshot *engine.EngineExecutionContext, reporter sdk.Reporter, inputs interface {
 		SubdomainsPath(context.Context) (string, error)

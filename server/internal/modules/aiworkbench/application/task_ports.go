@@ -22,6 +22,7 @@ var (
 )
 
 type Task struct {
+	WorkbenchKind        string
 	ID                   int64
 	TenantID             string
 	OwnerUserID          int
@@ -130,6 +131,7 @@ type TaskTraceSearchStore interface {
 }
 
 type TaskGraphNode struct {
+	ReadOnly      bool
 	FindingID     int64
 	TrafficCount  int64
 	SourceTaskID  int64
@@ -150,7 +152,14 @@ type TaskGraphEdge struct {
 	Relation string
 }
 
+type TaskGraphExecution struct {
+	State     string    `json:"state"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 type TaskGraph struct {
+	Execution TaskGraphExecution
+	Projected bool
 	Nodes     []TaskGraphNode
 	Edges     []TaskGraphEdge
 	Assets    []TaskGraphAsset

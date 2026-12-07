@@ -103,18 +103,12 @@ func (s *LLMProfileStore) Save(ctx context.Context, user int, p settingsapp.LLMP
 			return err
 		}
 		if !create {
-			existing, err := loadProfile(tx, p.ID)
-			if err != nil {
+			if _, err := loadProfile(tx, p.ID); err != nil {
 				return err
-			}
-			// Preserve activation under the same tenant lock as ActivateProfile.
-			// A stale edit must not reactivate a profile after another was selected.
-			if p.PreserveDefault {
-				p.IsDefault = existing.IsDefault
 			}
 		}
 		if p.IsDefault {
-			if err := tx.Exec(`UPDATE ai_llm_profile SET is_default=FALSE WHERE tenant_id=? AND is_default=TRUE AND id<>?`, assetapp.DefaultTenantID, p.ID).Error; err != nil {
+			if err := tx.Exec(`UPDATE ai_llm_profile SET is_default=FALSE WHERE tenant_id=? AND is_default=TRUE`, assetapp.DefaultTenantID).Error; err != nil {
 				return err
 			}
 		}
@@ -123,21 +117,21 @@ func (s *LLMProfileStore) Save(ctx context.Context, user int, p settingsapp.LLMP
 				return err
 			}
 		} else {
-			// GORM expands slices passed immediately after '(' in raw expressions.
-			// Bind ciphertext as one BYTEA assignment, not COALESCE([]byte,...).
-			// Omitted credential columns preserve their existing values.
-			changes := map[string]any{
-				"name": p.Name, "provider": p.Provider, "model": p.Model, "base_url": p.BaseURL,
-				"is_default": p.IsDefault, "options": gorm.Expr("?::jsonb", raw),
-				"updated_at": gorm.Expr("CURRENT_TIMESTAMP"),
-			}
-			if p.EncryptedKey != nil {
-				changes["encrypted_api_key"], changes["api_key_hint"] = p.EncryptedKey, p.APIKeyHint
-			}
-			if p.ReplaceProxy {
-				changes["encrypted_proxy_url"] = p.EncryptedProxy
-			}
-			if err := tx.Table("ai_llm_profile").Where("tenant_id=? AND id=?", assetapp.DefaultTenantID, p.ID).Updates(changes).Error; err != nil {
+			// Named bindings keep encrypted []byte values as scalar bytea parameters.
+			// GORM expands a positional slice immediately after '(' as a SQL list.
+			if err := tx.Exec(`UPDATE ai_llm_profile SET
+name=@name,provider=@provider,model=@model,base_url=@base_url,
+encrypted_api_key=COALESCE(@encrypted_key,encrypted_api_key),
+api_key_hint=CASE WHEN @keep_key THEN api_key_hint ELSE @key_hint END,
+is_default=@is_default,options=CAST(@options AS jsonb),
+encrypted_proxy_url=CASE WHEN @replace_proxy THEN @encrypted_proxy ELSE encrypted_proxy_url END,
+updated_at=CURRENT_TIMESTAMP WHERE tenant_id=@tenant_id AND id=@id`,
+				sql.Named("name", p.Name), sql.Named("provider", p.Provider), sql.Named("model", p.Model),
+				sql.Named("base_url", p.BaseURL), sql.Named("encrypted_key", p.EncryptedKey),
+				sql.Named("keep_key", p.EncryptedKey == nil), sql.Named("key_hint", p.APIKeyHint),
+				sql.Named("is_default", p.IsDefault), sql.Named("options", raw),
+				sql.Named("replace_proxy", p.ReplaceProxy), sql.Named("encrypted_proxy", p.EncryptedProxy),
+				sql.Named("tenant_id", assetapp.DefaultTenantID), sql.Named("id", p.ID)).Error; err != nil {
 				return err
 			}
 		}

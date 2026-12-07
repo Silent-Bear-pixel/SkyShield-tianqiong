@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 )
 
+var ErrStaticAuditRetest = errors.New("此工作台不支持动态复测；静态审计请上传修复后的源码或固件版本并创建新任务")
+
 var ErrRetestUnavailable = errors.New("复测 Agent 或必需工具未启用")
 var ErrRetestNotRunning = errors.New("复测未运行或结论已保存")
 

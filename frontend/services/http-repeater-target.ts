@@ -109,13 +109,18 @@ export function deriveReplayTarget(raw: string, scheme: RepeaterDraft["scheme"])
     const absolute = /^(https?):\/\/([^/?#]+)(?:[/?]|$)/i.exec(target)
     if (!absolute || target.includes("#")) throw new RepeaterTargetError()
     authorityURL(absolute[2])
-    // URL.host drops explicit default ports. Validate without serializing the
-    // authority so the connection target preserves what the user supplied.
+    // URL serialization drops explicitly supplied default ports. Keep the
+    // submitted authority so neither a missing nor an explicit port changes.
     return `${absolute[1].toLowerCase()}://${absolute[2]}/`
   }
   if (target[0] !== "/" && target !== "*") throw new RepeaterTargetError("raw_request_line")
   if (host === undefined) throw new RepeaterTargetError("raw_missing_host")
-  const parsed = authorityURL(host)
-  const protocol = scheme === "auto" ? parsed.port === "443" || first[3] === "2" || first[3] === "2.0" ? "https" : "http" : scheme
+  authorityURL(host)
+  // The port is used only to choose Auto's scheme, never appended to Host.
+  const explicitPort = host.startsWith("[") ? /\]:(\d+)$/.exec(host)?.[1] : /:(\d+)$/.exec(host)?.[1]
+  // The HTTP version does not identify TLS. A pasted HTTPS/HTTP1 request
+  // normally has no port in Host; do not silently send it to plaintext port 80.
+  // Explicit non-443 ports keep their existing behavior; HTTP remains selectable.
+  const protocol = scheme === "auto" ? explicitPort === undefined || Number(explicitPort) === 443 || first[3] === "2" || first[3] === "2.0" ? "https" : "http" : scheme
   return `${protocol}://${host}/`
 }

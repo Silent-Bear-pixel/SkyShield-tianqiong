@@ -158,12 +158,17 @@ type Options struct {
 	MaxConcurrency int
 	WorkingDir     string
 
-	// ToolOutputDir, when set, makes oversized tool output spill to a file there
-	// (full content preserved) and the tool return a head + pointer instead of
-	// discarding the overflow (tool.Capture). MaxToolOutputChars caps the head
-	// size fed to the model (0 = default 30000).
+	// ToolOutputDir stores result snapshots and enables ReadToolOutput.
+	// MaxToolOutputChars is an optional per-call byte ceiling. Hosted runs share
+	// a dynamic context budget; legacy Capture defaults to 30000 bytes.
 	ToolOutputDir      string
 	MaxToolOutputChars int
+	// ToolResultBudget resolves the active model's context window and reply
+	// reservation. The harness subtracts actual request/history size each round.
+	ToolResultBudget func() (windowTokens, replyTokens int)
+	// ReportOutputCoverage appends unread-evidence notices to human-facing
+	// answers. Leave false for agents returning machine-parsed JSON.
+	ReportOutputCoverage bool
 
 	// BashEnv holds extra "KEY=VALUE" entries injected into the environment of
 	// Bash subprocesses (foreground + background), overriding inherited values.
@@ -318,6 +323,9 @@ func NewSession(opts Options) *Session {
 		}
 	}
 	s.registry = tool.NewRegistry(tools...)
+	if opts.ToolOutputDir != "" {
+		s.registry.Add(tool.NewOutputStore(opts.ToolOutputDir).Tool())
+	}
 	// Deferred tools: withhold their schemas (harness filters by opts.DeferredTools)
 	// but keep them callable via the two always-loaded access tools. Both close over
 	// the registry (which already holds the deferred tools) and are added to it.
@@ -506,36 +514,38 @@ func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Ev
 		reminderExtra = s.opts.SystemReminderFunc()
 	}
 	in := harness.QueryInput{
-		ObserveToolTiming:   s.opts.ObserveToolTiming,
-		Provider:            s.opts.Provider,
-		System:              s.system(),
-		DynamicBoundary:     s.opts.DynamicBoundary,
-		Messages:            s.messages,
-		SystemReminder:      buildSystemReminder(reminderExtra),
-		Tools:               s.registry,
-		DeferredTools:       s.opts.DeferredTools,
-		MaxTokens:           s.opts.MaxTokens,
-		Temperature:         s.opts.Temperature,
-		MaxTurns:            s.opts.MaxTurns,
-		MaxDuration:         s.opts.MaxDuration,
-		Settlement:          s.opts.Settlement,
-		MaxConcurrency:      s.opts.MaxConcurrency,
-		WorkingDir:          s.opts.WorkingDir,
-		Todos:               s.opts.Todos,
-		ToolOutputDir:       s.opts.ToolOutputDir,
-		MaxToolOutputChars:  s.opts.MaxToolOutputChars,
-		Tasks:               s.tasks,
-		BashEnv:             s.opts.BashEnv,
-		PermissionMode:      s.opts.PermissionMode,
-		Allowed:             s.opts.AllowedTools,
-		Disallowed:          s.opts.DisallowedTools,
-		CanUseTool:          s.opts.CanUseTool,
-		Hooks:               s.opts.Hooks,
-		Compactor:           s.compactor,
-		TokenBudget:         s.opts.TokenBudget,
-		EscalateMaxTokens:   s.opts.EscalateMaxTokens,
-		NonStreaming:        s.opts.NonStreaming,
-		FinalResponsePrompt: s.opts.FinalResponsePrompt,
+		ObserveToolTiming:    s.opts.ObserveToolTiming,
+		Provider:             s.opts.Provider,
+		System:               s.system(),
+		DynamicBoundary:      s.opts.DynamicBoundary,
+		Messages:             s.messages,
+		SystemReminder:       buildSystemReminder(reminderExtra),
+		Tools:                s.registry,
+		DeferredTools:        s.opts.DeferredTools,
+		MaxTokens:            s.opts.MaxTokens,
+		Temperature:          s.opts.Temperature,
+		MaxTurns:             s.opts.MaxTurns,
+		MaxDuration:          s.opts.MaxDuration,
+		Settlement:           s.opts.Settlement,
+		MaxConcurrency:       s.opts.MaxConcurrency,
+		WorkingDir:           s.opts.WorkingDir,
+		Todos:                s.opts.Todos,
+		ToolOutputDir:        s.opts.ToolOutputDir,
+		MaxToolOutputChars:   s.opts.MaxToolOutputChars,
+		ToolResultBudget:     s.opts.ToolResultBudget,
+		ReportOutputCoverage: s.opts.ReportOutputCoverage,
+		Tasks:                s.tasks,
+		BashEnv:              s.opts.BashEnv,
+		PermissionMode:       s.opts.PermissionMode,
+		Allowed:              s.opts.AllowedTools,
+		Disallowed:           s.opts.DisallowedTools,
+		CanUseTool:           s.opts.CanUseTool,
+		Hooks:                s.opts.Hooks,
+		Compactor:            s.compactor,
+		TokenBudget:          s.opts.TokenBudget,
+		EscalateMaxTokens:    s.opts.EscalateMaxTokens,
+		NonStreaming:         s.opts.NonStreaming,
+		FinalResponsePrompt:  s.opts.FinalResponsePrompt,
 	}
 	if s.writer != nil {
 		in.Recorder = s.writer

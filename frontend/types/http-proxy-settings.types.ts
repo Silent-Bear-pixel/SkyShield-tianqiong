@@ -2,13 +2,27 @@ export interface HTTPProxySettings {
   name: string
   enabled: boolean
   configured: boolean
-  /** Credential-free address for display. Proxy credentials are never returned. */
-  proxyAddress: string
+  proxies: HTTPProxyEntry[]
   updatedAt: string | null
+}
+
+export interface HTTPProxyEntry {
+  id: string
+  /** Credential-free address. Authentication information is never returned. */
+  address: string
+  state: "unmeasured" | "healthy" | "cooldown" | "recovering" | "disabled"
+  attempts: number
+  successes: number
+  failures: number
+  latencyMs: number
+  inFlight: number
+  lastUsedAt: string | null
+  cooldownUntil: string | null
 }
 
 export interface UpdateHTTPProxySettingsRequest {
   enabled: boolean
-  /** Empty preserves the saved address; DELETE removes it. */
-  proxyUrl: string
+  proxyUrls: string[]
+  /** Omitted retains all saved entries; [] retains none. */
+  retainProxyIds?: string[]
 }

@@ -38,6 +38,7 @@ type AgentMonitor struct {
 	scanStatus        ScanStatusRecalculator
 	interval          time.Duration
 	timeout           time.Duration
+	startupGraceUntil time.Time
 }
 
 // NewAgentMonitor creates a new AgentMonitor.
@@ -47,6 +48,14 @@ func NewAgentMonitor(agentRepo AgentRepository, taskLeaseRecovery ScanTaskLeaseR
 
 // Run starts the monitor loop.
 func (m *AgentMonitor) Run(ctx context.Context) {
+	// Persisted heartbeats can predate Server downtime. Give agents the same
+	// reconnect window as a live session before recovering leases or emitting
+	// offline notifications from those old timestamps.
+	m.startupGraceUntil = time.Now().Add(m.timeout)
+	pkg.Info("Agent offline checks waiting for startup reconnects",
+		zap.Duration("grace_period", m.timeout),
+		zap.Time("offline_checks_start_at", m.startupGraceUntil),
+	)
 	ticker := time.NewTicker(m.interval)
 	defer ticker.Stop()
 
@@ -65,15 +74,19 @@ func (m *AgentMonitor) check(ctx context.Context) {
 	m.reconcilePersistedTerminalTasks(ctx)
 	defer m.reconcilePersistedTerminalTasks(ctx)
 
-	cutoff := time.Now().UTC().Add(-m.timeout)
-
-	agents, err := m.agentRepo.FindStaleOnline(ctx, cutoff)
-	if err != nil {
-		pkg.Warn("Failed to query stale agents", zap.Error(err))
-		return
-	}
-	if len(agents) > 0 {
-		pkg.Info("Stale agents detected", zap.Int("count", len(agents)), zap.Time("cutoff", cutoff))
+	var agents []*agentdomain.Agent
+	now := time.Now()
+	if !now.Before(m.startupGraceUntil) {
+		cutoff := now.UTC().Add(-m.timeout)
+		var err error
+		agents, err = m.agentRepo.FindStaleOnline(ctx, cutoff)
+		if err != nil {
+			pkg.Warn("Failed to query stale agents", zap.Error(err))
+			return
+		}
+		if len(agents) > 0 {
+			pkg.Info("Stale agents detected", zap.Int("count", len(agents)), zap.Time("cutoff", cutoff))
+		}
 	}
 
 	for _, agent := range agents {

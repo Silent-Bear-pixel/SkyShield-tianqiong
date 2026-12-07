@@ -80,7 +80,7 @@ func verifyFofaPostgresContract(t *testing.T, ctx context.Context, db *sql.DB) {
 	hostPorts := assetapp.NewHostPortFacade(nil, assetapp.NewHostPortCommandService(assetwiring.NewAssetHostPortStoreAdapter(assetrepo.NewHostPortRepository(orm)), lookup))
 	registry := registryapp.NewRegistrationFacade(registryrepo.NewAssetRegistrationStore(orm, assetRegistrationCreators(orm)), airuntime.SecretBox{})
 	importer := spacewiring.NewSpacesearchAssetImporterAdapter(targets, targetRepo, hostPorts, registry)
-	store := spacerepo.NewFofaStore(orm)
+	store := spacerepo.NewSearchStore(orm, spaceapp.FOFA)
 	const apiKey = "fofa-fixture-secret"
 	const rawURL = "https://api.fofa-fixture.example/Case%2FPath?b=2&a=1"
 	var providerCalls atomic.Int64
@@ -104,7 +104,7 @@ func verifyFofaPostgresContract(t *testing.T, ctx context.Context, db *sql.DB) {
 	}))
 	defer fixture.Close()
 	provider := spaceinfra.NewFofaClient(fixture.URL, fixture.Client())
-	facade := spaceapp.NewFofaFacade(store, provider, airuntime.SecretBox{}, importer)
+	facade := spaceapp.NewSearchFacade(spaceapp.FOFA, store, provider, airuntime.SecretBox{}, importer)
 	if _, err = facade.Save(ctx, analyst, "ops@fofa-fixture.example", apiKey); !errors.Is(err, spaceapp.ErrForbidden) {
 		t.Fatalf("analyst changed credential: %v", err)
 	}
@@ -113,7 +113,7 @@ func verifyFofaPostgresContract(t *testing.T, ctx context.Context, db *sql.DB) {
 		t.Fatalf("FOFA settings: %+v %v", status, err)
 	}
 	var ciphertext []byte
-	if err = db.QueryRowContext(ctx, `SELECT encrypted_api_key FROM fofa_setting WHERE tenant_id=$1`, registryapp.DefaultTenantID).Scan(&ciphertext); err != nil || strings.Contains(string(ciphertext), apiKey) {
+	if err = db.QueryRowContext(ctx, `SELECT encrypted_api_key FROM space_search_setting WHERE tenant_id=$1`, registryapp.DefaultTenantID).Scan(&ciphertext); err != nil || strings.Contains(string(ciphertext), apiKey) {
 		t.Fatalf("FOFA key not encrypted: %v", err)
 	}
 	if _, err = facade.Save(ctx, admin, "ops@fofa-fixture.example", ""); err != nil {
@@ -139,7 +139,7 @@ func verifyFofaPostgresContract(t *testing.T, ctx context.Context, db *sql.DB) {
 	}
 	// A search saved by the previous version still contains the old full-host
 	// target. Import must apply the current root rule to that snapshot too.
-	if _, err = db.ExecContext(ctx, `UPDATE fofa_search SET records=jsonb_set(records,'{0,target}',to_jsonb('api.fofa-fixture.example'::text)) WHERE id=$1`, page.ID); err != nil {
+	if _, err = db.ExecContext(ctx, `UPDATE space_search_snapshot SET records=jsonb_set(records,'{0,target}',to_jsonb('api.fofa-fixture.example'::text)) WHERE id=$1`, page.ID); err != nil {
 		t.Fatal(err)
 	}
 	input := spaceapp.ImportInput{UserID: analyst, SearchID: page.ID, Rows: []int{0}, OrganizationID: organization}
@@ -233,7 +233,7 @@ func verifyFofaPostgresContract(t *testing.T, ctx context.Context, db *sql.DB) {
 	}
 	assertCount(`SELECT count(*) FROM organization_target WHERE organization_id=$1 AND target_id=$2`, 0, organization, outsideID)
 	assertCount(`SELECT count(*) FROM host_port_mapping WHERE target_id=$1`, 0, outsideID)
-	failed := spaceapp.NewFofaFacade(store, provider, airuntime.SecretBox{}, failingFofaImporter{importer})
+	failed := spaceapp.NewSearchFacade(spaceapp.FOFA, store, provider, airuntime.SecretBox{}, failingFofaImporter{importer})
 	rowOne := input
 	rowOne.Rows = []int{1}
 	result, err = failed.Import(ctx, rowOne)
@@ -242,7 +242,7 @@ func verifyFofaPostgresContract(t *testing.T, ctx context.Context, db *sql.DB) {
 	}
 	assertCount(`SELECT count(*) FROM target WHERE name='192.0.2.81' AND deleted_at IS NULL`, 0)
 	assertCount(`SELECT count(*) FROM host_port_mapping WHERE ip='192.0.2.81'`, 0)
-	assertCount(`SELECT count(*) FROM fofa_import WHERE search_id=$1 AND row_index=1`, 0, page.ID)
+	assertCount(`SELECT count(*) FROM space_search_import WHERE search_id=$1 AND row_index=1`, 0, page.ID)
 	result, err = facade.Import(ctx, rowOne)
 	if err != nil || result.ImportedRows != 1 || result.AssetCount != 2 {
 		t.Fatalf("retry after rolled-back import: %+v %v", result, err)
@@ -287,7 +287,7 @@ func verifyFofaPostgresContract(t *testing.T, ctx context.Context, db *sql.DB) {
 	}
 }
 
-func verifyFofaHTTPContract(t *testing.T, facade *spaceapp.FofaFacade, admin, analyst, viewer int, input spaceapp.ImportInput, key string) {
+func verifyFofaHTTPContract(t *testing.T, facade *spaceapp.SearchFacade, admin, analyst, viewer int, input spaceapp.ImportInput, key string) {
 	t.Helper()
 	manager := auth.NewJWTManager("fofa-fixture-jwt-secret", time.Minute, time.Hour)
 	token := func(id int) string {
@@ -301,7 +301,7 @@ func verifyFofaHTTPContract(t *testing.T, facade *spaceapp.FofaFacade, admin, an
 	engine := gin.New()
 	group := engine.Group("/v1")
 	group.Use(middleware.AuthMiddleware(manager, fixtureTokenVersions{}))
-	spacerouter.RegisterSpaceSearchRoutes(group, spacehandler.NewFofaHandler(facade))
+	spacerouter.RegisterSpaceSearchRoutes(group, spacehandler.NewSearchHandler(spaceapp.FOFA, facade))
 	request := func(method, path, body, bearer string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")

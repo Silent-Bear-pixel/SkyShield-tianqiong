@@ -38,7 +38,7 @@ func (l *loop) execOneContext(ctx context.Context, use llm.ContentBlock, clock *
 	if !ok {
 		return llm.ToolResultText(use.ID, fmt.Sprintf("Error: unknown tool %q", use.Name), true), nil
 	}
-	input := use.Input
+	input := use.ToolInput()
 
 	// Schema validation (FR-04.5).
 	//
@@ -47,6 +47,16 @@ func (l *loop) execOneContext(ctx context.Context, use llm.ContentBlock, clock *
 	// here, where the only possible answer is a generic error. The schema is
 	// still advertised to the model either way — see tool.Spec.RawInput.
 	if !acceptsRawInput(t) {
+		// Check syntax even if a tool omitted its optional JSON schema.
+		if len(input) > 0 && !json.Valid(input) {
+			var value any
+			err := json.Unmarshal(input, &value)
+			preview := []rune(string(input))
+			if len(preview) > 2000 {
+				preview = append(preview[:2000], '…')
+			}
+			return llm.ToolResultText(use.ID, fmt.Sprintf("Error: invalid tool input: %v. Tool was not executed; correct the arguments and call again using valid JSON. Original input excerpt: %q", err, string(preview)), true), nil
+		}
 		if err := tool.ValidateInput(t.InputSchema(), input); err != nil {
 			return llm.ToolResultText(use.ID, "Error: invalid tool input: "+err.Error(), true), nil
 		}
@@ -100,6 +110,8 @@ func (l *loop) execOneContext(ctx context.Context, use llm.ContentBlock, clock *
 		Tasks:          l.in.Tasks,
 		Env:            l.in.BashEnv,
 	}
+	budget, _ := ctx.Value(roundOutputKey{}).(*roundOutputBudget)
+	tc.DeferCapture = budget != nil && budget.enabled
 	// toolCtx carries the run's MaxDuration deadline, so a tool that overruns the
 	// wall-clock budget is interrupted here (the turn loop then enters wrap-up). During
 	// the wrap-up phase toolCtx is the live parent ctx, so settlement tools run freely.
@@ -119,7 +131,14 @@ func (l *loop) execOneContext(ctx context.Context, use llm.ContentBlock, clock *
 	// (the failure mode that motivated this net). CaptureOnce is idempotent:
 	// output a tool already spilled/truncated carries a marker and is left
 	// untouched, so this never double-truncates or double-spills.
-	res = capOutput(tc, res)
+	if tc.DeferCapture && !(err != nil && ctx.Err() != nil) {
+		res = budget.capture(ctx, tc, use.Name, res)
+	} else {
+		// A tool that only returned ctx.Err supplied no evidence to preserve.
+		// Do not create an unread snapshot containing just "deadline exceeded".
+		tc.DeferCapture = false
+		res = capOutput(tc, res)
+	}
 
 	if l.in.Hooks != nil {
 		raw, _ := json.Marshal(res.Flatten())

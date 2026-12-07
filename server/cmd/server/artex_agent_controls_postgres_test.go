@@ -77,7 +77,7 @@ func verifyARTEXAgentControlsPostgres(t *testing.T, ctx context.Context, db *sql
 		t.Fatalf("reporter trigger: %+v %v", triggers, err)
 	}
 	reporter, err := catalog.Get(ctx, admin, "reporter")
-	if err != nil || reporter.Options.TriggerRunMode != "parallel" || reporter.Options.TriggerMergeMode != "none" {
+	if err != nil || reporter.Options.TriggerRunMode != "serial" || reporter.Options.TriggerMergeMode != "none" || reporter.Options.TriggerMaxParallel != 1 {
 		t.Fatalf("reporter behavior: %+v %v", reporter, err)
 	}
 	if _, err := control.Details(ctx, member, "planner"); !errors.Is(err, settings.ErrForbidden) {

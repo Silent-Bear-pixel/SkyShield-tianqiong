@@ -2,7 +2,7 @@ import { api } from "@/lib/api-client"
 import type { AITask, AITaskAction, AITaskActivity, AITaskAssetPage, AITaskGraph, AITaskInput, AITaskPage, AITaskModelState } from "@/types/ai-task.types"
 
 export class AITaskService {
-  static async list(before: string, filter?: { q?: string; status?: string; category?: string }): Promise<AITaskPage> {
+  static async list(before: string, filter?: { q?: string; status?: string; category?: string; workbenchKind?: import("@/types/workbench.types").WorkbenchKind }): Promise<AITaskPage> {
     return (await api.get<AITaskPage>("/aiTasks", { params: { before: before || undefined, ...filter } })).data
   }
   static async get(id: string): Promise<AITask> {

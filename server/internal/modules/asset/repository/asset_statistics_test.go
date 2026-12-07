@@ -14,6 +14,9 @@ func TestAssetStatisticsRepositoryCurrentProjection(t *testing.T) {
 	now := time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC)
 	seedAssetStatisticsCurrentRows(t, db, now)
 
+	if err := db.Exec(`INSERT INTO vulnerability (id,severity,workbench_kind,created_at) VALUES (103,'critical','code_audit',?)`, now.Add(-time.Hour)).Error; err != nil {
+		t.Fatal(err)
+	}
 	statistics, err := NewAssetStatisticsRepository(db).GetCurrentAssetStatistics(context.Background(), now.Add(-24*time.Hour))
 	if err != nil {
 		t.Fatalf("get current statistics: %v", err)
@@ -57,6 +60,9 @@ func TestAssetStatisticsRepositoryHistoryUsesFirstSeenDistinctIP(t *testing.T) {
 		t.Fatalf("seed history rows: %v", err)
 	}
 
+	if err := db.Exec(`INSERT INTO vulnerability (id,severity,workbench_kind,created_at) VALUES (103,'critical','code_audit',?)`, start).Error; err != nil {
+		t.Fatal(err)
+	}
 	history, err := NewAssetStatisticsRepository(db).ListAssetStatisticsHistory(context.Background(), start, 2)
 	if err != nil {
 		t.Fatalf("list history: %v", err)
@@ -76,7 +82,7 @@ func TestAssetStatisticsRepositoryHistoryUsesFirstSeenDistinctIP(t *testing.T) {
 func seedAssetStatisticsSupportTables(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	for _, statement := range []string{
-		`CREATE TABLE vulnerability (id INTEGER PRIMARY KEY, severity TEXT, created_at DATETIME)`,
+		`CREATE TABLE vulnerability (id INTEGER PRIMARY KEY, severity TEXT, workbench_kind TEXT, created_at DATETIME)`,
 		`CREATE TABLE scan (id INTEGER PRIMARY KEY, status TEXT, deleted_at DATETIME)`,
 		`CREATE VIEW asset_inventory_visible_source AS
 		 SELECT '00000000-0000-0000-0000-000000000001' tenant_id,'subdomain' category,lower(s.dns_name) label,s.created_at first_seen_at FROM subdomain s JOIN target t ON t.id=s.target_id AND t.deleted_at IS NULL

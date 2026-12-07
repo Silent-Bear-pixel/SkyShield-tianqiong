@@ -10,6 +10,17 @@ import (
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/artex/traffic"
+	firmwarewiring "github.com/yyhuni/lunafox/server/internal/bootstrap/wiring/firmware"
+	intranetwiring "github.com/yyhuni/lunafox/server/internal/bootstrap/wiring/intranet"
+	workbenchwiring "github.com/yyhuni/lunafox/server/internal/bootstrap/wiring/workbench"
+	firmwarehandler "github.com/yyhuni/lunafox/server/internal/modules/firmware/handler"
+	firmwareinfra "github.com/yyhuni/lunafox/server/internal/modules/firmware/infrastructure"
+	intranetapp "github.com/yyhuni/lunafox/server/internal/modules/intranet/application"
+	intranethandler "github.com/yyhuni/lunafox/server/internal/modules/intranet/handler"
+	intranetinfra "github.com/yyhuni/lunafox/server/internal/modules/intranet/infrastructure"
+	workbenchhandler "github.com/yyhuni/lunafox/server/internal/modules/workbench/handler"
+	workbenchinfra "github.com/yyhuni/lunafox/server/internal/modules/workbench/infrastructure"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,10 +30,10 @@ import (
 	"github.com/Autumn-27/norma/tool"
 	"github.com/yyhuni/lunafox/contracts/sharedstorage"
 	"github.com/yyhuni/lunafox/server/internal/agentlicense"
-	"github.com/yyhuni/lunafox/server/internal/aicleanup"
 	"github.com/yyhuni/lunafox/server/internal/ainotification"
 	"github.com/yyhuni/lunafox/server/internal/airuntime"
 	"github.com/yyhuni/lunafox/server/internal/aitraffic"
+	"github.com/yyhuni/lunafox/server/internal/aiwordlist"
 	"github.com/yyhuni/lunafox/server/internal/auth"
 	agentwiring "github.com/yyhuni/lunafox/server/internal/bootstrap/wiring/agent"
 	aiapprovalwiring "github.com/yyhuni/lunafox/server/internal/bootstrap/wiring/aiapproval"
@@ -144,7 +155,6 @@ import (
 )
 
 type deps struct {
-	aiStorageCleanup               *aicleanup.Service
 	httpRepeaterHandler            *repeaterhandler.Handler
 	infoGatherHandler              *infogather.Handler
 	aiVulnerabilityService         *aivuln.Service
@@ -152,7 +162,7 @@ type deps struct {
 	oastCollector                  *oast.Collector
 	assetMonitorHandler            *assetmonitorhandler.Handler
 	assetMonitor                   *assetmonitorapp.Facade
-	spaceSearchHandler             *spacesearchhandler.FofaHandler
+	spaceSearchHandlers            []*spacesearchhandler.SearchHandler
 	assetRegistryHandler           *assetregistryhandler.AssetEntityHandler
 	assetRegistrationHandler       *assetregistryhandler.AssetRegistrationHandler
 	assetRegistryBackfill          *assetregistryapp.BackfillController
@@ -170,9 +180,17 @@ type deps struct {
 	aiMCPHandler                   *aisettingshandler.MCPHandler
 	aiApprovalHandler              *aiapprovalhandler.Handler
 	aiWorkbenchHandler             *aiworkbenchhandler.ConversationHandler
+	aiResourceDeletionHandler      *aiworkbenchhandler.ResourceDeletionHandler
+	aiResourceCleanup              managedBackgroundJob
 	aiWorkbench                    *aiworkbenchapp.ConversationFacade
 	aiTraffic                      *aitraffic.Manager
 	aiTaskHandler                  *aiworkbenchhandler.TaskHandler
+	intranetHandler                *intranethandler.Handler
+	intranetController             managedBackgroundJob
+	workbenchHandler               *workbenchhandler.Handler
+	firmwareHandler                *firmwarehandler.Handler
+	firmwareCleanup                managedBackgroundJob
+	workbenchRunCleanup            managedBackgroundJob
 	aiNotificationHandler          *ainotification.Handler
 	aiNotificationWorker           managedBackgroundJob
 	aiTaskController               *aiworkbenchapp.TaskController
@@ -647,11 +665,19 @@ func buildDependencies(infra *infra, cfg *config.Config) (*deps, error) {
 		Websites: asset.websiteSvc, Endpoints: asset.endpointSvc, Subdomains: asset.subdomainSvc,
 	})
 	assetRegistrationFacade := assetregistryapp.NewRegistrationFacade(assetRegistrationStore, secretBox)
-	fofaFacade := spacesearchapp.NewFofaFacade(
-		spacesearchwiring.NewSpacesearchFofaStoreAdapter(infra.db),
-		spacesearchinfra.NewFofaClient(spacesearchinfra.FofaBaseURL, nil), secretBox,
-		spacesearchwiring.NewSpacesearchAssetImporterAdapter(catalog.targetSvc, repos.targetRepo, asset.hostPortSvc, assetRegistrationFacade),
-	)
+	spaceSearchImporter := spacesearchwiring.NewSpacesearchAssetImporterAdapter(catalog.targetSvc, repos.targetRepo, asset.hostPortSvc, assetRegistrationFacade)
+	var spaceSearchHandlers []*spacesearchhandler.SearchHandler
+	for _, source := range []struct {
+		id     spacesearchapp.ProviderID
+		client spacesearchapp.Provider
+	}{
+		{spacesearchapp.FOFA, spacesearchinfra.NewFofaClient(spacesearchinfra.FofaBaseURL, nil)},
+		{spacesearchapp.Hunter, spacesearchinfra.NewHunterClient(spacesearchinfra.HunterBaseURL, nil)},
+		{spacesearchapp.Shodan, spacesearchinfra.NewShodanClient(spacesearchinfra.ShodanBaseURL, nil)},
+	} {
+		facade := spacesearchapp.NewSearchFacade(source.id, spacesearchwiring.NewSpacesearchStoreAdapter(infra.db, source.id), source.client, secretBox, spaceSearchImporter)
+		spaceSearchHandlers = append(spaceSearchHandlers, spacesearchhandler.NewSearchHandler(source.id, facade))
+	}
 	provider := aisettingsinfra.NewLLMResolver(profileStore, secretBox)
 	aiGovernor := airuntime.NewExecutionGovernor(aiworkbenchwiring.NewAIExecutionPermitStore(infra.db))
 	provider.SetExecutionGovernor(aiGovernor)
@@ -711,8 +737,9 @@ func buildDependencies(infra *infra, cfg *config.Config) (*deps, error) {
 		}
 		return approvalService.CheckAssetInputs(ctx, user, taskID, runID, inputs)
 	})
+	aiWordlists := &aiwordlist.Service{Source: catalog.executionWordlistSource, StorageRoot: cfg.Storage.WordlistsBasePath}
 	infoGatherStore := infogather.NewStore(infra.db, assetRegistrationFacade, security.vulnerabilitySvc)
-	infoGatherService := infogather.NewService(infoGatherStore, &infogather.SandboxExecutor{Root: aiRoot, Resolve: skillFacade.Resolve}, func(ctx context.Context, user int) (bool, error) {
+	infoGatherService := infogather.NewService(infoGatherStore, &infogather.SandboxExecutor{Root: aiRoot, Resolve: skillFacade.Resolve, Wordlists: aiWordlists}, func(ctx context.Context, user int) (bool, error) {
 		config, err := agentSettingFacade.Resolve(ctx, user, "assistant")
 		return config.RegisterAssetsEnabled, err
 	})
@@ -768,8 +795,6 @@ func buildDependencies(infra *infra, cfg *config.Config) (*deps, error) {
 	aiWorkbench.SetSideQuestions(aiSideQuestions)
 	aiAttachments := aiworkbenchapp.NewAttachmentFacade(aiworkbenchwiring.NewAIWorkbenchChatAttachmentStoreAdapter(infra.db), aiworkbenchinfra.NewChatFileStorage(aiRoot))
 	aiWorkbench.SetAttachments(aiAttachments)
-	aiStorageCleanup := aicleanup.New(infra.db, aiRoot, aiTraffic)
-	aiWorkbench.SetDataDeletion(aiStorageCleanup.DeleteConversation)
 	aiWorkbench.SetMCPAugmenter(mcpAugmenter)
 	aiWorkbench.SetAgentCatalogResolver(agentCatalogFacade.ResolveForChat)
 	aiWorkbench.SetProfileProviderResolver(provider.ResolveProfile)
@@ -804,6 +829,28 @@ func buildDependencies(infra *infra, cfg *config.Config) (*deps, error) {
 	}
 	aiWorkbench.SetFindingTrafficEnabled(findingTrafficEnabled)
 	aiTaskRuntime := airuntime.NewTaskRunner(graphConnector, aiRoot, platformTools, agentSettingFacade.Resolve)
+	firmwareFacade := firmwarewiring.NewFirmwareApplicationService(infra.db, aiRoot)
+	firmwareFacade.Cleanup.Busy = aiTaskRuntime.TaskStorageInUse
+	firmwareHandler := &firmwarehandler.Handler{App: firmwareFacade}
+	firmwareResolver := firmwareinfra.Resolver(firmwareFacade)
+	workbenchStore := workbenchwiring.NewWorkbenchStoreAdapter(infra.db)
+	workbenchFacade := workbenchwiring.NewWorkbenchApplicationService(workbenchStore)
+	workbenchRunCleanup := workbenchwiring.NewWorkbenchRunDeletionController(workbenchStore, aiRoot, aiTaskRuntime.TaskStorageInUse)
+	workbenchFacade.RunCleanup = workbenchRunCleanup
+	workbenchHandler := &workbenchhandler.Handler{App: workbenchFacade}
+	intranetFacade := intranetwiring.NewIntranetApplicationService(infra.db, mcpFacade.Resolve, mcpConnector)
+	intranetController := &intranetapp.Controller{Store: intranetFacade.Store, Scanner: intranetFacade.Scanner, Log: func(message string, err error) { log.Printf("%s: %v", message, err) }}
+	intranetHandler := &intranethandler.Handler{App: intranetFacade}
+	auditResolver, intranetResolver := workbenchinfra.Resolver(workbenchStore), intranetinfra.Resolver(intranetFacade)
+	aiTaskRuntime.SetWorkbenchResolver(func(ctx context.Context, task airuntime.TaskExecution) (airuntime.WorkbenchPolicy, error) {
+		if task.WorkbenchKind == airuntime.FirmwareAgentKey {
+			return firmwareResolver(ctx, task)
+		}
+		if task.WorkbenchKind == airuntime.IntranetAgentKey {
+			return intranetResolver(ctx, task)
+		}
+		return auditResolver(ctx, task)
+	})
 	aiTaskRuntime.SetTaskBudgetResolver(aiRuntimeSettings.TaskBudget)
 	aiTaskRuntime.SetTrafficResolver(aitraffic.TaskResolver(aiSQLDB, aiTraffic))
 	aiTaskRuntime.SetExecutionGovernor(aiGovernor)
@@ -936,7 +983,6 @@ func buildDependencies(infra *infra, cfg *config.Config) (*deps, error) {
 	})
 	aiCredentialProcessor.SetTrafficMatcher(aiworkbenchapp.NewScopedCredentialTrafficMatcher(credentialTrafficStore, aiTraffic))
 	aiTaskController := aiworkbenchapp.NewTaskController(aiTaskStore, aiTaskRuntime, taskProvider)
-	aiStorageCleanup.SetActiveTaskCheck(aiTaskController.HasActiveExecution)
 	aiTaskController.SetTaskModelResolver(taskModels)
 	aiTaskController.SetWorkerSlotsResolver(aiRuntimeSettings.WorkerSlots)
 	aiTaskFacade := aiworkbenchapp.NewTaskFacade(aiTaskStore, taskProvider, aiTaskController)
@@ -968,6 +1014,7 @@ func buildDependencies(infra *infra, cfg *config.Config) (*deps, error) {
 		tools = append(tools, oastService.Tools(user)...)
 		tools = append(tools, infoGatherService.Tool(user), aiVulnerabilityService.Tool(user))
 		tools = append(tools, infoGatherService.PhaseTools(user)...)
+		tools = append(tools, aiWordlists.Tools(aiRoot, user)...)
 		tools = append(tools, airuntime.GlobalAssetDSLTools(aiSQLDB, user)...)
 		tools = append(tools, aiworkbenchinfra.AutoTaskReadTools(aiTaskFacade, user)...)
 		tools = append(tools, aiworkbenchinfra.FindingReportTools(aiTaskFacade, user, aiRoot)...)
@@ -1046,6 +1093,16 @@ func buildDependencies(infra *infra, cfg *config.Config) (*deps, error) {
 		return nil, fmt.Errorf("AI conversation traffic authorization is unavailable")
 	}
 	aiWorkbenchHandler := aiworkbenchhandler.NewConversationHandler(aiWorkbench, aiSideQuestions)
+	aiResourceCleanup := &aiworkbenchapp.ResourceDeletionService{Store: aiworkbenchwiring.NewResourceDeletionStore(infra.db), Files: aiworkbenchinfra.ResourceArtifacts{Root: aiRoot, FirmwareRoot: os.Getenv("SKYSHIELD_FIRMWARE_DATA_DIR")}, Busy: func(item aiworkbenchapp.DeletionReceipt) bool {
+		if item.TaskID > 0 {
+			return aiTaskRuntime.TaskStorageInUse(item.TaskID)
+		}
+		return aiWorkbench.ConversationStorageInUse(item.ResourceID)
+	}, Log: func(message string, err error) { log.Printf("%s: %v", message, err) }}
+	aiWorkbenchHandler.Deletion = aiResourceCleanup
+	workbenchHandler.Deletion = aiResourceCleanup
+	intranetHandler.Deletion = aiResourceCleanup
+	firmwareHandler.Deletion = aiResourceCleanup
 	aiConversationTraffic := aiworkbenchapp.NewConversationTrafficFacade(conversationTrafficAuthorizer, aiTraffic)
 	aiWorkbenchHandler.SetTraffic(aiConversationTraffic)
 	aiVulnerabilityService.Traffic = aiConversationTraffic
@@ -1060,13 +1117,12 @@ func buildDependencies(infra *infra, cfg *config.Config) (*deps, error) {
 	assetMonitor := assetmonitorapp.NewFacade(assetmonitorrepo.NewStore(infra.db), locationCoordinator, assetmonitorinfra.NewDNSResolver(nil))
 	return &deps{
 		infoGatherHandler:              infogather.NewHandler(infoGatherStore),
-		aiStorageCleanup:               aiStorageCleanup,
 		aiVulnerabilityService:         aiVulnerabilityService,
 		oastService:                    oastService,
 		oastCollector:                  oast.NewCollector(oastService),
 		assetMonitorHandler:            assetmonitorhandler.NewHandler(assetMonitor),
 		assetMonitor:                   assetMonitor,
-		spaceSearchHandler:             spacesearchhandler.NewFofaHandler(fofaFacade),
+		spaceSearchHandlers:            spaceSearchHandlers,
 		httpRepeaterHandler:            repeaterhandler.New(httpRepeater),
 		assetRegistryHandler:           assetregistryhandler.NewAssetEntityHandler(assetRegistryFacade),
 		assetRegistrationHandler:       assetregistryhandler.NewAssetRegistrationHandler(assetRegistrationFacade),
@@ -1085,9 +1141,17 @@ func buildDependencies(infra *infra, cfg *config.Config) (*deps, error) {
 		aiMCPHandler:                   aisettingshandler.NewMCPHandler(mcpFacade),
 		aiApprovalHandler:              aiapprovalhandler.NewHandler(approvalService),
 		aiWorkbenchHandler:             aiWorkbenchHandler,
+		aiResourceDeletionHandler:      &aiworkbenchhandler.ResourceDeletionHandler{Service: aiResourceCleanup},
+		aiResourceCleanup:              aiResourceCleanup,
 		aiWorkbench:                    aiWorkbench,
 		aiTraffic:                      aiTraffic,
 		aiTaskHandler:                  aiTaskHandler,
+		intranetHandler:                intranetHandler,
+		intranetController:             intranetController,
+		workbenchHandler:               workbenchHandler,
+		firmwareHandler:                firmwareHandler,
+		firmwareCleanup:                firmwareFacade.Cleanup,
+		workbenchRunCleanup:            workbenchRunCleanup,
 		aiNotificationHandler:          ainotification.NewHandler(aiNotificationStore),
 		aiNotificationWorker:           ainotification.NewWorker(aiNotificationStore),
 		aiTaskController:               aiTaskController,
@@ -1565,7 +1629,7 @@ func wireSystemModule(
 		systemrepo.NewHTTPProxySettingsRepository(infra.db),
 		systemrepo.NewActiveSystemSuperuserRepository(infra.db),
 		airuntime.SecretBox{},
-		httpoutbound.DefaultProxyController,
+		httpProxyRuntime{httpoutbound.DefaultProxyController},
 	)
 	if err := httpProxySettingsService.Initialize(context.Background()); err != nil {
 		return systemModuleHandlers{}, err

@@ -29,6 +29,7 @@ import (
 
 // Run wires dependencies and starts the HTTP server.
 func Run(ctx context.Context, cfg *config.Config, migrationsFS embed.FS) {
+	defer httpoutbound.DefaultProxyController.Close()
 	if err := httpoutbound.InstallDefaultProxy(); err != nil {
 		pkg.Fatal("Failed to install Server HTTP proxy transport", zap.Error(err))
 	}
@@ -89,8 +90,17 @@ func Run(ctx context.Context, cfg *config.Config, migrationsFS embed.FS) {
 	if d.aiWorkbench != nil {
 		d.aiWorkbench.Start(jobCtx)
 	}
-	if d.aiStorageCleanup != nil {
-		d.aiStorageCleanup.Start(jobCtx)
+	if d.intranetController != nil {
+		d.intranetController.Start(jobCtx)
+	}
+	if d.aiResourceCleanup != nil {
+		d.aiResourceCleanup.Start(jobCtx)
+	}
+	if d.firmwareCleanup != nil {
+		d.firmwareCleanup.Start(jobCtx)
+	}
+	if d.workbenchRunCleanup != nil {
+		d.workbenchRunCleanup.Start(jobCtx)
 	}
 	if d.aiAgentTriggerController != nil {
 		d.aiAgentTriggerController.Start(jobCtx)
@@ -195,6 +205,18 @@ func Run(ctx context.Context, cfg *config.Config, migrationsFS embed.FS) {
 	if d.aiWorkbench != nil {
 		waitForManagedBackgroundJob(shutdownCtx, "AI workbench", d.aiWorkbench)
 	}
+	if d.intranetController != nil {
+		waitForManagedBackgroundJob(shutdownCtx, "intranet scans", d.intranetController)
+	}
+	if d.aiResourceCleanup != nil {
+		waitForManagedBackgroundJob(shutdownCtx, "AI resource cleanup", d.aiResourceCleanup)
+	}
+	if d.firmwareCleanup != nil {
+		waitForManagedBackgroundJob(shutdownCtx, "firmware cleanup", d.firmwareCleanup)
+	}
+	if d.workbenchRunCleanup != nil {
+		waitForManagedBackgroundJob(shutdownCtx, "code audit task cleanup", d.workbenchRunCleanup)
+	}
 	if d.aiAgentTriggerController != nil {
 		waitForManagedBackgroundJob(shutdownCtx, "AI Agent triggers", d.aiAgentTriggerController)
 	}
@@ -205,9 +227,6 @@ func Run(ctx context.Context, cfg *config.Config, migrationsFS embed.FS) {
 		waitForManagedBackgroundJob(shutdownCtx, "AI credential processor", d.aiCredentialProcessor)
 	}
 	if d.aiTraffic != nil {
-		if d.aiStorageCleanup != nil {
-			waitForManagedBackgroundJob(shutdownCtx, "AI storage cleanup", d.aiStorageCleanup)
-		}
 		d.aiTraffic.Close()
 	}
 	if d.aiScheduleController != nil {

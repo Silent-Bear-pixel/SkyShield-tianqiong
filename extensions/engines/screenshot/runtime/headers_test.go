@@ -10,7 +10,7 @@ import (
 
 func TestHeadersPreserveSeparateArgumentsAndOrder(t *testing.T) {
 	config := enginecontract.CaptureConfig{PageTimeout: 15, Concurrency: 1, Retries: 0}
-	config.Headers = []string{"Cookie: a=1; b=two", "Authorization: Bearer local-test", `X-Fields: a,b:c; "quoted"`, "X-Fields: second", "X-Literal: $(echo test)"}
+	config.Headers = []string{"User-Agent: custom-fixture", "Cookie: a=1; b=two", "Authorization: Bearer local-test", `X-Fields: a,b:c; "quoted"`, "X-Fields: second", "X-Literal: $(echo test)"}
 	command, err := buildHTTPXCommand("/inputs", "/workspace", config)
 	if err != nil {
 		t.Fatal(err)

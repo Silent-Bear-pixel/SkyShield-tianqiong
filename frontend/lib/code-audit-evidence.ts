@@ -1,0 +1,26 @@
+import { z } from "zod"
+
+export const codeEvidenceSchema = z.object({
+  language: z.string().optional(),
+  cwe: z.string().optional(),
+  poc: z.string().optional(),
+  defenseAnalysis: z.string().optional(),
+  runtimeNotes: z.string().optional(),
+  exploitChain: z.string().optional(),
+  businessEvidence: z.string().optional(),
+  memoryEvidence: z.string().optional(),
+  kind: z.literal("code_audit"),
+  revisionId: z.string().uuid(),
+  fileSha256: z.string(),
+  fingerprint: z.string(),
+  path: z.string(),
+  startLine: z.number().int().positive(),
+  endLine: z.number().int().positive(),
+  snippet: z.string(),
+  track: z.string(),
+  symbol: z.string(),
+  entryPoint: z.string(),
+  trace: z.string(),
+  recommendation: z.string(),
+  verification: z.enum(["source_only", "runtime_required"]),
+})

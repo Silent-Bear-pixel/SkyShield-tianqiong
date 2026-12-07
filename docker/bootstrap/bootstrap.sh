@@ -14,9 +14,9 @@ fi
 : "${WORDLISTS_SOURCE_PATH:?WORDLISTS_SOURCE_PATH is required}"
 : "${AGENT_VERSION:?AGENT_VERSION is required}"
 
-# Registry selection controls transport only. Engine bootstrap still validates
-# signatures, immutable digests, package compatibility and platform bindings.
-if [[ ! "${ENGINE_INSTALL_REGISTRY:-}" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?$ ]]; then
+# Production registry selection changes transport only; signature checks remain
+# enforced. The explicit development policy is validated by engine-bootstrap.
+if [[ "${ENGINE_INSTALL_DEVELOPMENT_MODE:-false}" != true && ! "${ENGINE_INSTALL_REGISTRY:-}" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?$ ]]; then
 	echo 'ENGINE_INSTALL_REGISTRY must be a Registry authority (host[:port], without scheme or path)' >&2
 	exit 1
 fi

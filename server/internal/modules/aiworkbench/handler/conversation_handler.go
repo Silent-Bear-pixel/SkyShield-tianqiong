@@ -39,9 +39,10 @@ type conversationMetadataApplication interface {
 }
 
 type ConversationHandler struct {
-	app     conversationApplication
-	side    *aiapp.SideQuestionFacade
-	traffic *aiapp.ConversationTrafficFacade
+	Deletion *aiapp.ResourceDeletionService
+	app      conversationApplication
+	side     *aiapp.SideQuestionFacade
+	traffic  *aiapp.ConversationTrafficFacade
 }
 
 func NewConversationHandler(app conversationApplication, side ...*aiapp.SideQuestionFacade) *ConversationHandler {

@@ -118,7 +118,10 @@ describe("sidebar contract", () => {
 
     expect(groupLabelSource).toContain('data-sidebar="group-label"')
     expect(groupLabelSource).toContain("pointer-events-none")
-    expect(groupLabelSource).toContain("flex h-7 shrink-0 items-center overflow-hidden whitespace-nowrap px-3")
+    expect(groupLabelSource).toContain("flex shrink-0 items-center overflow-hidden whitespace-nowrap px-3")
+    expect(groupLabelSource).toContain("pointer-events-none h-7")
+    expect(groupLabelSource).toContain('defaultTagName={interactive ? "button" : "div"}')
+    expect(groupLabelSource).toContain("h-8 w-full cursor-pointer")
     expect(source).toContain("textRole.helperText")
     expect(groupLabelSource).toContain("transition-[opacity]")
     expect(groupLabelSource).toContain("duration-100")

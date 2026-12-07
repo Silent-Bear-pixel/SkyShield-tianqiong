@@ -16,23 +16,22 @@ var (
 )
 
 type LLMProfile struct {
-	RuntimeID       int64
-	Options         LLMOptions `gorm:"-"`
-	OptionsJSON     string
-	APIKeyHint      string
-	HasAPIKey       bool
-	EncryptedProxy  []byte
-	ReplaceProxy    bool `gorm:"-"`
-	PreserveDefault bool `gorm:"-"`
-	ID              string
-	Name            string
-	Provider        string
-	Model           string
-	BaseURL         string
-	EncryptedKey    []byte
-	IsDefault       bool
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	RuntimeID      int64
+	Options        LLMOptions `gorm:"-"`
+	OptionsJSON    string
+	APIKeyHint     string
+	HasAPIKey      bool
+	EncryptedProxy []byte
+	ReplaceProxy   bool `gorm:"-"`
+	ID             string
+	Name           string
+	Provider       string
+	Model          string
+	BaseURL        string
+	EncryptedKey   []byte
+	IsDefault      bool
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 type ProfileInput struct {

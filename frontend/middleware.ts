@@ -15,6 +15,6 @@ export const config = {
   // Match all paths, excluding API, static files, Next.js internal paths, etc.
   matcher: [
     // Match all paths
-    "/((?!api|_next|_vercel|.*\\..*).*)",
+    "/((?!api|v1(?:/|$)|_next|_vercel|.*\\..*).*)",
   ],
 }

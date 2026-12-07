@@ -250,9 +250,20 @@ func serveTools(root string, input io.Reader, output io.Writer) error {
 					return
 				}
 				var callErr error
-				response.Result, callErr = item.Call(runCtx, request.Input, &tool.ToolContext{WorkingDir: cwd, OutputDir: request.OutputDir, MaxOutputChars: request.MaxOutputChars, ToolUseID: request.ToolUseID, AgentID: request.AgentID, Tasks: manager, Env: request.Env, Emit: func(progress tool.ProgressInfo) { respond(Response{ID: request.ID, Progress: progress.Message}) }})
+				response.Result, callErr = item.Call(runCtx, request.Input, &tool.ToolContext{WorkingDir: cwd, OutputDir: request.OutputDir, MaxOutputChars: request.MaxOutputChars, DeferCapture: request.DeferCapture, ToolUseID: request.ToolUseID, AgentID: request.AgentID, Tasks: manager, Env: request.Env, Emit: func(progress tool.ProgressInfo) { respond(Response{ID: request.ID, Progress: progress.Message}) }})
 				if callErr != nil {
 					response.Error = callErr.Error()
+				}
+				if request.DeferCapture && request.OutputDir != "" && response.Result.OutputPage == nil && len(response.Result.Content) == 1 && len(response.Result.Content[0].Text) > 1<<20 {
+					// Keep very large local reads out of the IPC frame. The parent
+					// reads this snapshot with its current model-context allowance.
+					id, saveErr := tool.NewOutputStore(request.OutputDir).Save(response.Result.Content[0].Text, request.Name, request.ToolUseID)
+					if saveErr != nil {
+						response.Result = tool.Errorf("完整工具输出保存失败，尚未完整分析：" + saveErr.Error())
+					} else {
+						response.Result.Content = nil
+						response.Result.OutputPage = &tool.OutputPageRequest{OutputID: id}
+					}
 				}
 				response.Notifications = manager.DrainNotifications()
 			}(request)

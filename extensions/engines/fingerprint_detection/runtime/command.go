@@ -2,6 +2,7 @@ package fingerprintdetectionruntime
 
 import (
 	"fmt"
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	"strconv"
 	"time"
 
@@ -40,6 +41,7 @@ func buildObserverWardCommand(candidatePath, probePath string, config enginecont
 			"-l", candidatePath,
 			"-p", probePath,
 			"--mode", "http",
+			"--ua", httpclient.RandomUserAgent(),
 			"--timeout", strconv.FormatInt(config.RequestTimeout, 10),
 			"--thread", strconv.FormatInt(config.Threads, 10),
 			"--format", "json",

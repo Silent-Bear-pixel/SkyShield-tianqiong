@@ -266,6 +266,24 @@ func (service *WordlistQueryService) GetWordlistByID(ctx context.Context, id int
 	return wordlist, nil
 }
 
+// ListExecutionWordlists preserves caller cancellation and never refreshes files.
+func (service *WordlistQueryService) ListExecutionWordlists(ctx context.Context) ([]catalogdomain.Wordlist, error) {
+	if service == nil || service.store == nil {
+		return nil, fmt.Errorf("wordlist query store is not configured")
+	}
+	if ctx == nil {
+		return nil, context.Canceled
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	store, ok := service.store.(WordlistQueryStoreContext)
+	if !ok {
+		return nil, fmt.Errorf("context-aware wordlist catalog is not configured")
+	}
+	return store.ListAllContext(ctx)
+}
+
 // GetExecutionWordlistByResourceName returns persisted immutable metadata without the
 // legacy UI path's best-effort file-stat refresh and database write-back.
 func (service *WordlistQueryService) GetExecutionWordlistByResourceName(ctx context.Context, resourceName string) (*catalogdomain.Wordlist, error) {

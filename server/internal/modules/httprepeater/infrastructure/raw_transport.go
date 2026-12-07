@@ -49,8 +49,11 @@ func (t *RawTransport) Send(ctx context.Context, p app.Prepared, guard app.Addre
 			return finish("proxy_failed")
 		}
 	}
-	// An omitted URL port stays omitted in the target and HTTP authority.
-	// Resolve its default only for the socket (or the proxy CONNECT address).
+	var conn net.Conn
+	var cleanup func()
+	code := "connect_failed"
+	// Resolve the standard service port only at the socket boundary. Keep the
+	// target URL and the submitted Host header exactly as supplied with no port.
 	port := p.Target.Port()
 	if port == "" {
 		port = "80"
@@ -58,14 +61,27 @@ func (t *RawTransport) Send(ctx context.Context, p app.Prepared, guard app.Addre
 			port = "443"
 		}
 	}
-	var conn net.Conn
-	var cleanup func()
-	code := "connect_failed"
 	for i, address := range addresses {
 		if i >= 8 {
 			break
 		}
-		conn, cleanup, code = t.open(ctx, p, net.JoinHostPort(address.IP.String(), port), proxyURL)
+		selectedProxy := proxyURL
+		if proxyURL != nil {
+			// The environment selector matches NO_PROXY CIDRs only for literal
+			// IP hosts. DNS is already checked and pinned here, so apply those
+			// exclusions as well as the original hostname exclusions. Keep an
+			// explicitly configured proxy when the same selector still selects it.
+			resolved := *p.Target
+			resolved.Host = net.JoinHostPort(address.IP.String(), port)
+			ipProxy, proxyErr := t.Proxy(&http.Request{URL: &resolved})
+			if proxyErr != nil {
+				return finish("proxy_failed")
+			}
+			if ipProxy == nil {
+				selectedProxy = nil
+			}
+		}
+		conn, cleanup, code = t.open(ctx, p, net.JoinHostPort(address.IP.String(), port), selectedProxy)
 		if conn != nil {
 			break
 		}
@@ -123,16 +139,28 @@ func (t *RawTransport) Send(ctx context.Context, p app.Prepared, guard app.Addre
 		return finish("response_limit")
 	}
 	if err != nil {
-		var timed net.Error
-		if errors.As(err, &timed) && timed.Timeout() {
-			return finish("timeout")
-		}
-		return finish(networkError(ctx, "read_failed"))
+		return finish(responseReadError(ctx, err, len(data)))
 	}
 	if ctx.Err() != nil {
 		return finish(networkError(ctx, "canceled"))
 	}
 	return finish("")
+}
+
+// Keep an empty connection close distinct from invalid HTTP. No diagnostic
+// retries are allowed here: even an empty response can follow a committed POST.
+func responseReadError(ctx context.Context, err error, received int) string {
+	var network net.Error
+	if errors.As(err, &network) && network.Timeout() {
+		return "timeout"
+	}
+	code := "invalid_response"
+	if received == 0 {
+		code = "empty_response"
+	} else if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || network != nil {
+		code = "incomplete_response"
+	}
+	return networkError(ctx, code)
 }
 
 func setCapturedResponse(result *app.Result, data []byte) {
@@ -222,6 +250,10 @@ func (t *RawTransport) open(ctx context.Context, p app.Prepared, address string,
 		}
 		secure := tls.Client(conn, &tls.Config{ServerName: p.Target.Hostname(), MinVersion: tls.VersionTLS12, NextProtos: protocols, InsecureSkipVerify: !p.VerifyTLS}) // explicit per-request setting
 		if err = secure.HandshakeContext(ctx); err != nil {
+			var certificateError *tls.CertificateVerificationError
+			if errors.As(err, &certificateError) {
+				return fail("tls_certificate_invalid")
+			}
 			if p.Protocol == "HTTP/2.0" && strings.Contains(err.Error(), "no application protocol") {
 				return fail("http2_not_negotiated")
 			}

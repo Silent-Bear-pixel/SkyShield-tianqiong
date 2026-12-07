@@ -13,13 +13,13 @@ import (
 func NewTaskOutput() CoreTool {
 	return Build(Spec{
 		Name:        "TaskOutput",
-		Description: "Reads the output of a background task started by Bash (run_in_background) or Monitor. You can also Read the task's output-file path directly. Set block=true to wait for the task to finish first.",
+		Description: "Reads output of a background task started by Bash or Monitor. Set block=true to wait first. Hosted large results return a fixed snapshot and ReadToolOutput cursor; sourceStillRunning indicates whether new output may arrive after the snapshot.",
 		Prompt:      "Provide the task_id. With block=true the call waits until the task reaches a terminal state (up to timeout_ms) before returning its output.",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"task_id":    map[string]any{"type": "string", "description": "The task id (e.g. task_1)."},
-				"max_bytes":  map[string]any{"type": "integer", "description": "Max bytes of output to return from the tail (default 30000)."},
+				"max_bytes":  map[string]any{"type": "integer", "description": "Optional page byte limit for hosted snapshots; legacy execution returns the last max_bytes (default 30000)."},
 				"block":      map[string]any{"type": "boolean", "description": "Wait until the task finishes before returning (default false)."},
 				"timeout_ms": map[string]any{"type": "integer", "description": "Max wait when block=true (default 30000)."},
 			},
@@ -58,6 +58,12 @@ func runTaskOutput(ctx context.Context, input json.RawMessage, tc *ToolContext) 
 			timeout = time.Duration(in.TimeoutMS) * time.Millisecond
 		}
 		info, _ = tc.Tasks.Wait(ctx, in.TaskID, timeout)
+	}
+	if saved, ok := captureTaskOutput(tc, info, "TaskOutput"); ok {
+		if saved.OutputPage != nil && in.MaxBytes > 0 {
+			saved.OutputPage.MaxBytes = in.MaxBytes
+		}
+		return saved, nil
 	}
 	out, err := tc.Tasks.Output(in.TaskID, in.MaxBytes)
 	if err != nil {

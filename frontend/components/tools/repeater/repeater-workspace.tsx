@@ -4,6 +4,7 @@ import * as React from "react"
 import { useTranslations } from "next-intl"
 import { useAuth } from "@/hooks/use-auth"
 import { useHttpRepeater } from "@/hooks/use-http-repeater"
+import { deriveReplayTarget, normalizeReplayRequest } from "@/services/http-repeater-target"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { CodeEditor } from "@/components/shared/editors/code-editor"
@@ -26,6 +27,10 @@ function RepeaterWorkspaceInner({ enabled }: { enabled: boolean }) {
   const historyIndex = tab.history.findIndex(entry => entry.id === tab.selected)
   const draft = tab.draft
   const absoluteScheme = /^[^\s]+\s+(https?):\/\//i.exec(draft.rawRequest)?.[1].toLowerCase()
+  const destination = React.useMemo(() => {
+    try { return deriveReplayTarget(normalizeReplayRequest(draft.rawRequest), draft.scheme) }
+    catch { return "" }
+  }, [draft.rawRequest, draft.scheme])
   const edit = (update: Partial<typeof draft>) => state.patch(tab.id, update)
   const [hex, setHex] = React.useState(false)
   React.useEffect(() => setHex(false), [state.activeId, tab.selected])
@@ -64,6 +69,7 @@ function RepeaterWorkspaceInner({ enabled }: { enabled: boolean }) {
         <Button disabled={!enabled || tab.pending || !draft.rawRequest.trim()} onClick={() => void state.send()}>{tab.pending ? t("sending") : t("send")}</Button>
         <Button variant="outline" disabled={!tab.pending} onClick={state.cancel}>{t("cancel")}</Button>
       </div>
+      {destination ? <p className={cn("break-all", textRole.helperText)}>{t("destinationPreview", { target: destination })}</p> : null}
       <div className="flex flex-wrap items-center gap-4 text-sm">
         <label className="flex items-center gap-2"><input type="checkbox" checked={draft.autoContentLength} disabled={tab.pending} onChange={e => edit({ autoContentLength: e.target.checked })} />{t("autoLength")}</label>
         <label className="flex items-center gap-2"><input type="checkbox" checked={draft.verifyTls} disabled={tab.pending} onChange={e => edit({ verifyTls: e.target.checked })} />{t("verifyTls")}</label>

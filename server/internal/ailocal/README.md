@@ -29,6 +29,15 @@ The watchdog includes waiting for and writing the request pipe. Progress frames
 have a separate bounded channel and cannot overwrite a final result. Ordinary
 calls have eight slots; task query/stop calls retain two reserved slots.
 
+Hosted runs forward `defer_capture` so the worker does not apply an independent
+30,000-byte preview before the shared model-context allocator sees the result.
+Large foreground/background command output is copied to a fixed snapshot before
+the manager can forget its original file. Large single-line reads remain intact;
+text frames over 1 MiB are transferred by snapshot ID. The parent exposes pages
+through `ReadToolOutput`, tracks unread ranges and preserves command error flags.
+Snapshot reads do not restart a command. Snapshot write failures keep the command
+output available and return an explicit error instead of a successful partial view.
+
 Hosted workers retain command output and intent/result checkpoints under the
 workspace's `.task-output` directory. Missing completion checkpoints mean an
 uncertain outcome, not success; a new manager never replays those commands.

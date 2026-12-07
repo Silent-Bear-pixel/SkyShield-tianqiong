@@ -6,6 +6,7 @@ import (
 	"github.com/Autumn-27/norma/llm"
 	"github.com/google/uuid"
 	"iter"
+	"strings"
 	"time"
 )
 
@@ -52,7 +53,7 @@ func (g *ExecutionGovernor) Acquire(ctx context.Context, user int, kind string, 
 		}
 		if ok {
 			if waiting {
-				executionProgress(ctx, "已获得执行名额，继续运行。")
+				executionProgress(ctx, executionCapacityMessage(kind, false))
 			}
 			break
 		}
@@ -60,7 +61,7 @@ func (g *ExecutionGovernor) Acquire(ctx context.Context, user int, kind string, 
 			return nil, nil, ErrExecutionCapacity
 		}
 		if !waiting {
-			executionProgress(ctx, "正在等待 AI 执行容量，当前任务仍在队列中。所用时间计入运行预算。")
+			executionProgress(ctx, executionCapacityMessage(kind, true))
 			waiting = true
 		}
 		timer := time.NewTimer(time.Second)
@@ -99,6 +100,25 @@ func (g *ExecutionGovernor) Acquire(ctx context.Context, user int, kind string, 
 		defer stop()
 		_ = g.store.ReleaseExecution(cleanup, id, g.owner)
 	}, nil
+}
+
+func executionCapacityMessage(kind string, waiting bool) string {
+	scope := "AI 执行"
+	detail := "本次执行尚未开始。"
+	switch {
+	case kind == "model" || strings.HasPrefix(kind, "model:"):
+		scope = "模型调用"
+		detail = "本次模型请求尚未发出，其他已启动的工作可继续。"
+	case kind == "task":
+		scope = "任务执行"
+	case kind == "process" || kind == "process_aux":
+		scope = "工具运行器 / MCP"
+		detail = "本次工具执行尚未开始。"
+	}
+	if waiting {
+		return "正在等待" + scope + "名额；" + detail + "等待时间计入运行时限。"
+	}
+	return "已获得" + scope + "名额，继续运行。"
 }
 
 type governedProvider struct {

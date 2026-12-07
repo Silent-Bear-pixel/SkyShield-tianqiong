@@ -3,6 +3,7 @@ package noaadapter
 import (
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -24,7 +25,7 @@ func (o *overflowState) arm(configured int) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.armed = true
-	if o.learnedWindow == 0 {
+	if o.learnedWindow == 0 || configured > 0 && configured < o.learnedWindow {
 		o.learnedWindow = configured
 	}
 }
@@ -33,12 +34,6 @@ func (o *overflowState) disarm() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.armed = false
-}
-
-func (o *overflowState) reset() {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.armed, o.learnedWindow = false, 0
 }
 
 // armedFloor is the token ceiling the next view must fit under, or 0 when not
@@ -59,24 +54,25 @@ func (o *overflowState) learn(window int) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.learnedWindow = window
+	if o.learnedWindow == 0 || window < o.learnedWindow {
+		o.learnedWindow = window
+	}
 }
 
 // windowPatterns extract the real context window from an overflow error.
 // Providers phrase this several ways; each pattern captures the limit.
 var windowPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)configured model window \((\d+) tokens\)`),
-	regexp.MustCompile(`(?i)maximum context length is (\d+)`),
-	regexp.MustCompile(`(?i)context (?:window|length) (?:of|is) (\d+)`),
-	regexp.MustCompile(`(?i)max(?:imum)?[ _-]?tokens?[^0-9]{0,20}(\d{4,})`),
-	regexp.MustCompile(`(?i)limit(?:ed)? to (\d{4,}) tokens`),
+	regexp.MustCompile(`(?i)maximum context length is ([\d,]+)`),
+	regexp.MustCompile(`(?i)context (?:window|length) (?:of|is) ([\d,]+)`),
+	regexp.MustCompile(`(?i)prompt is too long:\s*[\d,]+\s*tokens\s*>\s*([\d,]+)\s*(?:maximum|max|tokens)`),
+	regexp.MustCompile(`(?i)limit(?:ed)? to ([\d,]+) tokens`),
 }
 
 // ParseOverflowWindow extracts a context window size from an error message.
 func ParseOverflowWindow(msg string) int {
 	for _, re := range windowPatterns {
 		if m := re.FindStringSubmatch(msg); m != nil {
-			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			if n, err := strconv.Atoi(strings.ReplaceAll(m[1], ",", "")); err == nil && n > 0 {
 				return n
 			}
 		}

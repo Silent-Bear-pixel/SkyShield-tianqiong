@@ -18,21 +18,22 @@ import (
 // (→planner) or direct high-priority intents (→frontier). It does NOT run the
 // autonomous intent-generation loop (that is the planner's job).
 type MainAgent struct {
-	findingRecorder FindingRecorder
-	prov            llm.Provider
-	model           string
-	tx              *transcript.Store                      // raw LLM conversation persistence (nil = off)
-	window          int                                    // context window in tokens (for compaction)
-	windowFn        func() int                             // optional dynamic task-chain minimum
-	maxTurns        int                                    // max agent turns per run (0 = unlimited)
-	proxyAddr       string                                 // recording proxy for WebFetch (empty = direct)
-	proxyCACert     string                                 // recording proxy's CA cert path (HTTPS verify)
-	webSearch       WebSearchOpts                          // web_search tool backend selection (off by default)
-	workDir         string                                 // shared work dir (surfaced in prompt as artifact-output target)
-	steerWork       func(intentID int64, msg string) error // engine callback: steer a running work (nil = off)
-	nonStreamingFn  func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
-	noaEnabledFn    func() bool                            // resolver: use experimental noa compaction? (nil = off)
-	maxTokensFn     func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
+	findingRecorder   FindingRecorder
+	prov              llm.Provider
+	model             string
+	tx                *transcript.Store                      // raw LLM conversation persistence (nil = off)
+	window            int                                    // context window in tokens (for compaction)
+	windowFn          func() int                             // optional dynamic task-chain minimum
+	maxTurns          int                                    // max agent turns per run (0 = unlimited)
+	proxyAddr         string                                 // recording proxy for WebFetch (empty = direct)
+	proxyCACert       string                                 // recording proxy's CA cert path (HTTPS verify)
+	webSearch         WebSearchOpts                          // web_search tool backend selection (off by default)
+	workDir           string                                 // shared work dir (surfaced in prompt as artifact-output target)
+	steerWork         func(intentID int64, msg string) error // engine callback: steer a running work (nil = off)
+	nonStreamingFn    func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
+	noaEnabledFn      func() bool                            // resolver: use experimental noa compaction? (nil = off)
+	maxTokensFn       func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
+	managedCompletion bool                                   // host owns continuation and final report
 }
 
 // SetNoaEnabled wires a resolver deciding whether runs use the experimental noa
@@ -49,6 +50,10 @@ func (m *MainAgent) nonStreaming() bool { return m.nonStreamingFn != nil && m.no
 // SetMaxTokens wires a resolver for the per-reply output cap. nil/unset or 0 =
 // send no cap and let the endpoint decide. Read per run, like nonStreaming.
 func (m *MainAgent) SetMaxTokens(fn func() int) { m.maxTokensFn = fn }
+
+// SetManagedCompletion leaves empty model turns to the host's workflow
+// controller. Ordinary chats retain their one-shot, tool-free finalizer.
+func (m *MainAgent) SetManagedCompletion(enabled bool) { m.managedCompletion = enabled }
 
 func (m *MainAgent) maxTokens() int {
 	if m.maxTokensFn == nil {
@@ -139,6 +144,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	if extra := hostAdditionalSystemPrompt(ctx, "mainagent"); extra != "" {
 		sysBody += "\n\n【管理员补充要求】\n" + extra
 	}
+	sysBody += CredentialEvidenceInstructions
 	system, boundary := deferredSystem(sysBody, def)
 	opts := agentcore.Options{
 		Provider:        m.prov,
@@ -164,6 +170,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		BashEnv:               proxyEnv(m.proxyAddr, m.proxyCACert), // Bash 子命令默认走代理+信任 CA
 		WorkingDir:            mainDir,                              // 本任务工作目录 <workDir>/tasks/<taskID>
 		ToolOutputDir:         cmdOutDir(mainDir),
+		ReportOutputCoverage:  true,
 		MaxTurns:              m.maxTurns,                             // 0 = unlimited (configurable in agent management)
 		Compaction:            compactionConfig(m.compactionWindow()), // long chats stay within the window
 		Todos:                 actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
@@ -172,6 +179,9 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		NonStreaming:        m.nonStreaming(), // 该 profile 选非流式时走 Provider.Complete
 		MaxTokens:           m.maxTokens(),    // 0 = 不发上限,由服务端默认值决定
 		FinalResponsePrompt: chatFinalResponsePrompt,
+	}
+	if m.managedCompletion {
+		opts.FinalResponsePrompt = ""
 	}
 	if m.tx != nil { // persist raw human↔AI conversation; one accumulating file per segment
 		opts.Transcript = m.tx

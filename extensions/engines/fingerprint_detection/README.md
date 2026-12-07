@@ -119,3 +119,7 @@ image. Shared runtime-image and release rules are in
 ## Execution Timeout Defaults
 
 Tool/stage defaults in seconds: `observer_ward.timeout=14400`. These finite budgets allow larger batches to finish under existing rate limits; they are project choices, not measured completion guarantees. `engine.json` is authoritative. Request timeouts and cancellation behavior are unchanged. Existing explicit configuration and saved plans retain their values; new defaults require an updated installed Engine package and newly materialized configuration.
+
+## Browser HTTP defaults
+
+Target HTTP commands now use a randomly selected browser User-Agent by default. User-supplied User-Agent headers retain precedence and all other configured header bytes/order are preserved. HTTPX website probing retains its built-in random-agent option; screenshot capture, FFUF, Katana, Nuclei and Observer Ward receive an explicit command-level browser default. TLS certificate handling, rate/concurrency settings and HTTP evidence semantics are unchanged.

@@ -30,7 +30,7 @@ func TestBuildDependenciesWiresEveryRouteHandler(t *testing.T) {
 		t.Fatal("buildDependencies must return root dependencies")
 	}
 	dependencies := string(wiringSource[dependenciesStart:])
-	routeHandlerPattern := regexp.MustCompile(`d\.([A-Za-z0-9_]+Handler)`)
+	routeHandlerPattern := regexp.MustCompile(`d\.([A-Za-z0-9_]+Handlers?)\b`)
 	dependencyAssignmentPattern := func(handler string) *regexp.Regexp {
 		return regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(handler) + `:\s+`)
 	}

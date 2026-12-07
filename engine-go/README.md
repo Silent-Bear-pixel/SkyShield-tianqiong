@@ -31,3 +31,7 @@ its producer closes. Every gRPC acknowledgement still means a complete Server
 transaction committed. Cancellation cannot authorize a final detached write.
 The `stream` package provides bounded append-file observation and producer/sink
 coordination; Engines continue to own their parsers, scope and result policy.
+
+## HTTP client defaults
+
+`httpclient` is a transport helper shared by hosted requests and Engine command builders. It supplies a curated browser User-Agent pool, preserves explicit headers, and clones transport policies without assuming the global RoundTripper's concrete type. It owns no task lifecycle, proxy settings, target selection, TLS impersonation or request retries. Engine command builders select one profile per command; native HTTP transports fill only missing defaults.

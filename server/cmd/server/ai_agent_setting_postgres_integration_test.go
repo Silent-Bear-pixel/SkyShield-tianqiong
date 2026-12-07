@@ -38,7 +38,7 @@ func verifyAIAgentSettingPostgresContract(t *testing.T, ctx context.Context, db 
 	}
 	facade := settingsapp.NewAgentSettingFacade(settingsrepo.NewAgentSettingStore(orm))
 	defaults, err := facade.List(ctx, admin)
-	if err != nil || len(defaults) != 3 || defaults[0].RunSeconds != 1200 {
+	if err != nil || len(defaults) != 3 || defaults[0].RunSeconds != 0 {
 		t.Fatalf("agent defaults: %+v %v", defaults, err)
 	}
 	if _, err := facade.List(ctx, analyst); !errors.Is(err, settingsapp.ErrForbidden) {

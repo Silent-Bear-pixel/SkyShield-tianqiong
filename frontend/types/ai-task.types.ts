@@ -4,6 +4,7 @@ export type AITaskStatus = "created" | "running" | "paused" | "done" | "failed" 
 export type AITaskAction = "start" | "pause" | "resume" | "stop"
 
 export interface AITask {
+  workbenchKind?: import("./workbench.types").WorkbenchKind
   id: string
   name: string
   displayName: string
@@ -65,10 +66,12 @@ export interface AITaskModelState {
 
 export interface AITaskPage { tasks: AITask[]; nextBefore: string }
 export interface AITaskGraph {
-  nodes: Array<{ id: string; kind: string; state: string; priority: number; payload: Record<string, unknown>; createdAt: string; findingId?: string; trafficCount?: number; inherited?: boolean; sourceTaskId?: string; deleteReason?: string; deletionState?: "pending" | "conflict" }>
+  execution?: import("@/lib/artex/exploration-lifecycle").ExplorationExecution
+  nodes: Array<{ id: string; kind: string; state: string; priority: number; payload: Record<string, unknown>; createdAt: string; findingId?: string; trafficCount?: number; inherited?: boolean; readOnly?: boolean; sourceTaskId?: string; deleteReason?: string; deletionState?: "pending" | "conflict" }>
   edges: Array<{ source: string; target: string; relation: string }>
   assets: Array<{ nodeId: string; assetId: string; assetType: string; label: string }>
   truncated: boolean
+  projected?: boolean
 }
 export interface AITaskActivity {
   id: string

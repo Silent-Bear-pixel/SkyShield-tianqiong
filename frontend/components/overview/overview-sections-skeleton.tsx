@@ -6,6 +6,7 @@ import { ActionSkeleton } from "@/components/shared/loading/action-skeleton"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { OverviewTokenUsageSkeleton } from "@/components/overview/overview-token-usage-skeleton"
+import { OverviewVulnerabilitySummarySkeleton } from "@/components/overview/overview-vulnerability-summary"
 import {
   OVERVIEW_ASSET_REGION_LOADING_SLOT,
   OVERVIEW_ASSET_CHART_SHELL_CLASS,
@@ -56,6 +57,7 @@ import {
   OVERVIEW_RUNTIME_SCAN_STATUS_GRID_CLASS,
   OVERVIEW_RUNTIME_SCAN_STATUS_ITEM_CLASS,
   OVERVIEW_RUNTIME_REGION_LOADING_SLOT,
+  OVERVIEW_SCAN_COLUMN_CLASS,
   OVERVIEW_SECTIONS_SHELL_CLASS,
   OverviewOperationalGrid,
   OverviewRuntimeDetailsCard,
@@ -350,7 +352,10 @@ export function OverviewSectionsSkeleton() {
 
       <OverviewOperationalGrid data-loading-slot={OVERVIEW_OPERATIONAL_REGION_LOADING_SLOT}>
         <OverviewTokenUsageSkeleton />
-        <OverviewScanQueueSkeleton />
+        <section className={OVERVIEW_SCAN_COLUMN_CLASS}>
+          <div className="min-h-0 flex-1"><OverviewScanQueueSkeleton /></div>
+          <OverviewVulnerabilitySummarySkeleton />
+        </section>
       </OverviewOperationalGrid>
 
       <OverviewOperationalGrid data-loading-slot={OVERVIEW_ASSET_REGION_LOADING_SLOT}>

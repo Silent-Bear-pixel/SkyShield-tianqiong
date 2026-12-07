@@ -1,7 +1,10 @@
 // ARTEX source, AGPL-3.0-only; see third_party/artex/SKYSHIELD-NOTICE.md.
 "use client";
+import { DeleteVulnerabilitiesChoice } from "@/components/ai/delete-vulnerabilities-choice";
+import { newRequestId } from "@/lib/request-id";
 
 import * as React from "react";
+import Link from "next/link";
 import { useTranslations } from "next-intl";
 
 import {
@@ -61,13 +64,21 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Spinner } from "@/components/ui/spinner";
 import { useSideQuestions } from "@/hooks/artex/use-side-questions";
 import { mergeActivities } from "@/lib/artex/activity-merge";
-import { hasUnreadConversationEvents, conversationStatusMessage, conversationCanResume, RESUME_SAVED_WORK_PROMPT } from "@/lib/artex/conversation-feed";
-import { api } from "@/services/artex-ai.service";
+import { hasUnreadConversationEvents, conversationStatusMessage, latestConversationTurn } from "@/lib/artex/conversation-feed";
+import { chatWorkspaceAPI as defaultChatAPI, CODE_AUDIT_AGENT, INTRANET_AGENT, FIRMWARE_AGENT } from "@/services/chat-workspace.service";
+import { FirmwareSource } from "@/components/firmware/firmware-source";
+import { CodeAuditExploration } from "@/components/workbench/code-audit-exploration";
+import { IntranetChatSource } from "@/components/intranet/intranet-selectors";
+import { CodeAuditChatSource } from "@/components/workbench/code-audit-chat-source";
+import { Textarea } from "@/components/ui/textarea";
+import type { ChatWorkspaceAPI, CodeChatSource } from "@/types/chat-workspace.types";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/artex/chat-send-mode";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/artex/local-storage.client";
 import { isBtwCommand } from "@/lib/artex/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/types/artex-ai.types";
 import { cn } from "@/lib/utils";
+
+const ChatWorkspaceContext = React.createContext<{ api: ChatWorkspaceAPI; initialAgent?: string }>({ api: defaultChatAPI });
 
 // fmtBytes renders a human file size for attachment chips (mirrors transcript.tsx).
 function fmtBytes(n: number): string {
@@ -81,16 +92,6 @@ function fmtTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
   if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
   return String(n);
-}
-
-// fmtDuration renders an elapsed milliseconds span compactly (90s → 1m30s).
-function fmtDuration(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m${String(s % 60).padStart(2, "0")}s`;
-  const h = Math.floor(m / 60);
-  return `${h}h${String(m % 60).padStart(2, "0")}m`;
 }
 
 // HISTORY_PAGE is how many steps one history page loads: the latest page on open,
@@ -168,6 +169,7 @@ function Composer({
   onRemoveAttachment,
   uploading,
   allowBtw,
+  sourceOnly,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -184,6 +186,7 @@ function Composer({
   onRemoveAttachment?: (path: string) => void;
   uploading?: boolean;
   allowBtw?: boolean;
+  sourceOnly?: boolean;
 }) {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const atts = attachments ?? [];
@@ -249,7 +252,16 @@ function Composer({
             </Button>
           </>
         )}
-        <MentionTextarea
+        {sourceOnly ? <Textarea
+          className="max-h-40 min-h-10 min-w-0 flex-1 resize-none"
+          rows={1}
+          placeholder={placeholder}
+          aria-label="消息"
+          value={value}
+          disabled={disabled && !(running && allowBtw)}
+          onChange={event => onChange(event.target.value)}
+          onKeyDown={onKeyDown}
+        /> : <MentionTextarea
           className="max-h-40 min-h-10 min-w-0 flex-1 resize-none"
           rows={1}
           placeholder={placeholder}
@@ -257,7 +269,7 @@ function Composer({
           disabled={disabled && !(running && allowBtw)}
           onValueChange={onChange}
           onKeyDown={onKeyDown}
-        />
+        />}
         {running && allowBtw && isBtwCommand(value) && (
           <Button size="icon" onClick={onSend} aria-label="发送旁路问题" title="发送旁路问题">
             <ArrowUpIcon />
@@ -380,32 +392,49 @@ function DraftChat({
   profiles: LLMProfile[];
   onStarted: (c: Conversation, pending?: { input?: string; attachments?: ChatAttachment[] }) => void;
 }) {
+  const { api, initialAgent } = React.useContext(ChatWorkspaceContext);
+  const [source, setSource] = React.useState<CodeChatSource>();
+  const [networkSource, setNetworkSource] = React.useState<CodeChatSource>(() => ({ projectId: "", revisionId: "", requestId: newRequestId() }));
   const [agentKey, setAgentKey] = React.useState("");
+  const firmwareOnly = agentKey === FIRMWARE_AGENT;
+  const [firmwareSource, setFirmwareSource] = React.useState<CodeChatSource>(() => ({ projectId: "", revisionId: "", requestId: newRequestId() }));
+  const sourceOnly = agentKey === CODE_AUDIT_AGENT;
+  const intranetOnly = agentKey === INTRANET_AGENT;
+  const taskBound = sourceOnly || intranetOnly || firmwareOnly;
   const [llmProfileId, setLlmProfileId] = React.useState<string | null>(null);
   const [input, setInput] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
 
+  // Server rendering/prefetching has no browser URL. Restore the linked project
+  // after hydration, just as the parent restores the conversation selection.
+  React.useEffect(() => {
+    const projectId = new URLSearchParams(window.location.search).get("projectId") || "";
+    if (projectId) { setNetworkSource(current => ({ ...current, projectId })); setFirmwareSource(current => ({ ...current, projectId, revisionId: new URLSearchParams(window.location.search).get("imageId") || "" })); }
+  }, []);
+
   // A link can start a draft with a particular available Agent selected.
   React.useEffect(() => {
     if (agentKey || !agents.length) return;
-    const requested = new URLSearchParams(window.location.search).get("agent");
+    const requested = initialAgent || new URLSearchParams(window.location.search).get("agent");
     if (requested && agents.some((a) => a.key === requested)) setAgentKey(requested);
     else if (agents.some((a) => a.key === "auto")) setAgentKey("auto");
-  }, [agentKey, agents]);
+  }, [agentKey, agents, initialAgent]);
 
   const agent = agents.find((a) => a.key === agentKey);
 
   async function send() {
     const msg = input.trim();
-    if (!msg || !agentKey || sending) return;
+    if (!msg || !agentKey || sending || (sourceOnly && !source?.revisionId) || (intranetOnly && !networkSource?.projectId) || (firmwareOnly && !firmwareSource?.revisionId)) return;
     setSending(true);
+    let created: Conversation | undefined;
     try {
-      const c = await api.createConversation(agentKey, "", llmProfileId);
-      await api.sendConversationMessage(c.id, msg);
-      onStarted(c);
+      created = await api.createConversation(agentKey, taskBound ? msg : "", llmProfileId, firmwareOnly ? firmwareSource : intranetOnly ? networkSource : source);
+      await api.sendConversationMessage(created.id, msg);
+      onStarted(created);
     } catch (e) {
       toast.error("发送失败：" + (e as Error).message);
+      if (created) onStarted(created, { input });
       setSending(false);
     }
   }
@@ -416,7 +445,7 @@ function DraftChat({
   // user sends from there). Mirrors the task main-agent console's upload, adapted to
   // the ChatGPT-style lazy-create flow.
   async function pickFiles(files: File[]) {
-    if (files.length === 0 || !agentKey || uploading || sending) return;
+    if (files.length === 0 || !agentKey || uploading || sending || !api.chatUpload) return;
     setUploading(true);
     try {
       const c = await api.createConversation(agentKey, "", llmProfileId);
@@ -430,7 +459,7 @@ function DraftChat({
 
   const agentPicker = (
     <Select value={agentKey} onValueChange={setAgentKey}>
-      <SelectTrigger className="w-full sm:w-40">
+      <SelectTrigger className="w-full sm:w-40" aria-label="对话 Agent">
         <SelectValue>{agents.find(agent => agent.key === agentKey)?.name ?? "选择 Agent…"}</SelectValue>
       </SelectTrigger>
       <SelectContent>
@@ -464,14 +493,18 @@ function DraftChat({
         {agent?.description && <p className="text-muted-foreground max-w-md text-xs">{agent.description}</p>}
       </div>
 
+      {sourceOnly && <div className="px-3 pt-2"><CodeAuditChatSource value={source} onChange={setSource} disabled={sending} /></div>}
+      {firmwareOnly && <div className="px-3 pt-2"><FirmwareSource value={firmwareSource} onChange={setFirmwareSource} disabled={sending} /></div>}
+      {intranetOnly && <div className="px-3 pt-2"><IntranetChatSource value={networkSource} onChange={setNetworkSource} disabled={sending} /></div>}
       <Composer
+        sourceOnly={taskBound}
         value={input}
         onChange={setInput}
         onSend={send}
-        disabled={sending || uploading || !agentKey}
-        placeholder="输入消息，@ 引用记录，Enter 发送"
+        disabled={sending || uploading || !agentKey || (sourceOnly && !source?.revisionId) || (intranetOnly && !networkSource?.projectId) || (firmwareOnly && !firmwareSource?.revisionId)}
+        placeholder={firmwareOnly ? "选择固件项目和镜像后输入分析目标，Enter 发送" : intranetOnly ? "选择内网项目后输入评估目标，Enter 发送" : sourceOnly ? "选择源码项目与版本后输入消息，Enter 发送" : "输入消息，@ 引用记录，Enter 发送"}
         leftSlot={agentPicker}
-        onPickFiles={pickFiles}
+        onPickFiles={!taskBound && api.chatUpload ? pickFiles : undefined}
         uploading={uploading}
       />
       <LLMProfileRow
@@ -504,15 +537,34 @@ function ChatView({
   onTitleMaybeChanged: () => void;
   onConvUpdated: () => void;
 }) {
-  const approvalFocus = useApprovalFocus({ conversationId: conv.id });
+  const { api } = React.useContext(ChatWorkspaceContext);
+  const firmwareOnly = conv.agent_key === FIRMWARE_AGENT;
+  const intranetOnly = conv.agent_key === INTRANET_AGENT;
+  const sourceOnly = conv.agent_key === CODE_AUDIT_AGENT || intranetOnly || firmwareOnly;
+  const taskId = firmwareOnly ? conv.id.slice("firmware:".length) : intranetOnly ? conv.id.slice("intranet:".length) : conv.id;
+  const [segment, setSegment] = React.useState<number | null>(sourceOnly ? null : 0);
+  const [segments, setSegments] = React.useState<{ seq: number; createdAt: string | null }[]>([]);
+  const [segmentError, setSegmentError] = React.useState("");
+  const feedId = sourceOnly ? `${conv.id}:${segment ?? 0}` : conv.id;
+  React.useEffect(() => {
+    if (!sourceOnly || !api.mainSessions) return;
+    let live = true;
+    api.mainSessions(conv.id).then(result => {
+      if (!live) return;
+      setSegments(result.sessions);
+      setSegment(result.current);
+    }).catch(error => { if (live) setSegmentError((error as Error).message); });
+    return () => { live = false; };
+  }, [api, conv.id, sourceOnly]);
+  const approvalFocus = useApprovalFocus(sourceOnly ? { taskId } : { conversationId: conv.id });
   const explorationText = useTranslations("aiChat.exploration");
   const [messages, setMessages] = React.useState<Activity[]>([]);
+  const [latestTurn, setLatestTurn] = React.useState<Activity | null>(null);
   const [running, setRunning] = React.useState(false);
   const [polling, setPolling] = React.useState(false);
   const viewingHistoryRef = React.useRef(false);
   const [viewingHistory, setViewingHistory] = React.useState(false);
   const [runNotice, setRunNotice] = React.useState("");
-  const [canResume, setCanResume] = React.useState(false);
   const [connectionError, setConnectionError] = React.useState(false);
   const [livePreview, setLivePreview] = React.useState({ text: "", kind: "" });
   const [input, setInput] = React.useState(initial?.input ?? "");
@@ -533,7 +585,7 @@ function ChatView({
   const [hasMore, setHasMore] = React.useState(false); // drives the "load earlier" hint
   const agent = agents.find((a) => a.key === conv.agent_key);
   const currentProfileId = conv.llm_profile_id ?? null;
-  const side = useSideQuestions(`/api/conversations/${conv.id}`);
+  const side = useSideQuestions(sourceOnly ? (segment === null ? null : `/api/tasks/${taskId}/mainSessions/${segment}`) : `/api/conversations/${conv.id}`);
 
   async function changeProfile(id: string | null) {
     try {
@@ -545,7 +597,7 @@ function ChatView({
   }
 
   // conversation-scoped detail fetcher for the reused Transcript renderer.
-  const fetchDetail = React.useCallback((seq: number) => api.conversationMsgDetail(conv.id, seq), [conv.id]);
+  const fetchDetail = React.useCallback((seq: number) => api.conversationMsgDetail(feedId, seq), [api, feedId]);
 
   // seq of the most-recent TodoWrite tool call (for the Todo popover); null if none.
   const latestTodoSeq = React.useMemo(() => {
@@ -562,6 +614,7 @@ function ChatView({
   // page, so the completed result was missing until another message advanced the
   // cursor). Older history streams in on scroll-up (loadEarlier below).
   React.useEffect(() => {
+    if (segment === null) return;
     viewingHistoryRef.current = false;
     setViewingHistory(false);
     cursorRef.current = 0;
@@ -569,19 +622,20 @@ function ChatView({
     hasMoreRef.current = false;
     setHasMore(false);
     setMessages([]);
+    setLatestTurn(null);
     setHistoryLoaded(false);
     setRunning(false);
     setPolling(false);
     setRunNotice("");
-    setCanResume(false);
     setLivePreview({ text: "", kind: "" });
     setConnectionError(false);
     let live = true;
     api
-      .conversationHistory(conv.id, 0, HISTORY_PAGE)
+      .conversationHistory(feedId, 0, HISTORY_PAGE)
       .then((r) => {
         if (!live) return;
         setMessages((current) => mergeActivities(r.items, current));
+        setLatestTurn((current) => latestConversationTurn(current, r.items));
         cursorRef.current = Math.max(cursorRef.current, r.cursor);
         earliestRef.current = r.items.length ? r.items[0].seq : 0;
         hasMoreRef.current = r.hasMore;
@@ -589,8 +643,6 @@ function ChatView({
         setRunning((current) => current || r.running);
         setPolling((current) => current || r.running || (r.finalCursor ?? r.cursor) > r.cursor);
         setRunNotice(conversationStatusMessage(r));
-        // History hasMore refers to older pages, not an unread terminal tail.
-        setCanResume(conversationCanResume({ ...r, hasMore: false }));
         setLivePreview({ text: r.liveText ?? "", kind: r.liveKind ?? "" });
         setHistoryLoaded(true);
       })
@@ -602,7 +654,7 @@ function ChatView({
     return () => {
       live = false;
     };
-  }, [conv.id]);
+  }, [api, feedId, segment]);
 
   // A trigger or another tab may start a turn while this conversation is open.
   // A false list snapshot must not stop the tail before its final messages load.
@@ -612,7 +664,7 @@ function ChatView({
 
   // poll while a turn is running: pull new steps after the cursor.
   React.useEffect(() => {
-    if (!polling) return;
+    if ((!polling && !sourceOnly) || segment === null || !historyLoaded) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
@@ -620,8 +672,11 @@ function ChatView({
       let keepPolling = true;
       let delay = 1000;
       try {
-        const r = await api.conversationMessages(conv.id, cursorRef.current);
+        const r = await api.conversationMessages(feedId, cursorRef.current);
         if (!live) return;
+        // Browsing old tool calls freezes the transcript, not the notification
+        // that a final reply arrived. The cursor still advances while frozen.
+        setLatestTurn((current) => latestConversationTurn(current, r.items));
         if (r.items.length && !viewingHistoryRef.current) {
           setMessages((prev) => {
             const merged = mergeActivities(prev, r.items);
@@ -636,13 +691,12 @@ function ChatView({
         failures = 0;
         if (hasUnreadConversationEvents(r)) delay = 20;
         cursorRef.current = Math.max(cursorRef.current, r.cursor);
-        keepPolling = r.running || hasUnreadConversationEvents(r);
+        keepPolling = sourceOnly || r.running || hasUnreadConversationEvents(r);
         setRunning(r.running);
         setRunNotice(conversationStatusMessage(r));
-        setCanResume(conversationCanResume(r));
         setLivePreview({ text: r.liveText ?? "", kind: r.liveKind ?? "" });
         setConnectionError(false);
-        setPolling(keepPolling);
+        setPolling(r.running || hasUnreadConversationEvents(r));
         if (!keepPolling) onTitleMaybeChanged();
       } catch {
         failures++;
@@ -658,9 +712,9 @@ function ChatView({
       live = false;
       clearTimeout(timer);
     };
-  }, [polling, conv.id, onTitleMaybeChanged]);
+  }, [api, polling, feedId, segment, historyLoaded, sourceOnly, onTitleMaybeChanged]);
 
-  const loadFocusPage = React.useCallback((before: number) => api.conversationHistory(conv.id, before, HISTORY_PAGE), [conv.id]);
+  const loadFocusPage = React.useCallback((before: number) => api.conversationHistory(feedId, before, HISTORY_PAGE), [api, feedId]);
   const mergeFocusPage = React.useCallback((page: { items: Activity[]; hasMore: boolean }) => {
     setMessages((prev) => mergeActivities(page.items, prev));
     earliestRef.current = page.items[0]?.seq ?? earliestRef.current;
@@ -671,10 +725,13 @@ function ChatView({
 
   const loadLatest = async () => {
     try {
-      const page = await api.conversationHistory(conv.id, 0, HISTORY_PAGE);
+      const page = await api.conversationHistory(feedId, 0, HISTORY_PAGE);
+      if (approvalFocus.state) approvalFocus.close();
+      atBottomRef.current = true;
       viewingHistoryRef.current = false;
       setViewingHistory(false);
       setMessages(page.items);
+      setLatestTurn((current) => latestConversationTurn(current, page.items));
       cursorRef.current = page.cursor;
       earliestRef.current = page.items[0]?.seq ?? 0;
       hasMoreRef.current = page.hasMore;
@@ -682,8 +739,11 @@ function ChatView({
       setRunning(page.running);
       setPolling(page.running || (page.finalCursor ?? page.cursor) > page.cursor);
       setRunNotice(conversationStatusMessage(page));
-      setCanResume(conversationCanResume({ ...page, hasMore: false }));
       setConnectionError(false);
+      requestAnimationFrame(() => {
+        const vp = viewport();
+        if (vp) vp.scrollTop = vp.scrollHeight;
+      });
     } catch { setConnectionError(true); }
   };
 
@@ -706,7 +766,7 @@ function ChatView({
     const prevH = vp.scrollHeight;
     const prevTop = vp.scrollTop;
     try {
-      const r = await api.conversationHistory(conv.id, earliestRef.current, HISTORY_PAGE);
+      const r = await api.conversationHistory(feedId, earliestRef.current, HISTORY_PAGE);
       if (r.items.length) {
         setMessages((prev) => mergeActivities(r.items, prev).slice(0, MAX_LOADED_ACTIVITIES));
         earliestRef.current = r.items[0].seq;
@@ -722,7 +782,7 @@ function ChatView({
     } finally {
       loadingMoreRef.current = false;
     }
-  }, [conv.id, viewport]);
+  }, [api, feedId, viewport]);
   React.useEffect(() => {
     const vp = viewport();
     if (!vp) return;
@@ -742,7 +802,7 @@ function ChatView({
       vp.scrollTop = vp.scrollHeight;
       atBottomRef.current = true;
     }
-  }, [conv.id, viewport]);
+  }, [feedId, viewport]);
   // new activity → stick to bottom only if the user is already pinned there
   // biome-ignore lint/correctness/useExhaustiveDependencies: message and running changes intentionally retrigger bottom anchoring.
   React.useLayoutEffect(() => {
@@ -783,7 +843,7 @@ function ChatView({
   // pickFiles uploads into this conversation's session dir (sessions/conv-<id>/
   // uploads/) and queues the returned metadata to send with the next message.
   async function pickFiles(files: File[]) {
-    if (files.length === 0 || conv.review_read_only) return;
+    if (files.length === 0 || conv.review_read_only || !api.chatUpload) return;
     setUploading(true);
     try {
       const r = await api.chatUpload("session", `conv-${conv.id}`, files);
@@ -804,33 +864,18 @@ function ChatView({
     setInput("");
     setAttachments([]);
     try {
-      await api.sendConversationMessage(conv.id, msg, atts.length ? atts : undefined);
+      await api.sendConversationMessage(feedId, msg, atts.length ? atts : undefined);
       // The live loop pulls the persisted human turn immediately. Sharing that
       // fetch avoids racing a separate post-send request against the poller.
       if (viewingHistoryRef.current) await loadLatest();
       setRunning(true);
       setPolling(true);
       setRunNotice("");
+      setLatestTurn(null);
     } catch (e) {
       toast.error("发送失败：" + (e as Error).message);
       setInput(msg); // restore so the user doesn't lose their text
       setAttachments(atts); // and their attachments
-    } finally {
-      setSending(false);
-    }
-  }
-
-  async function resumeSavedWork() {
-    if (!canResume || running || sending || polling || connectionError || conv.review_read_only) return;
-    setSending(true);
-    try {
-      await api.sendConversationMessage(conv.id, RESUME_SAVED_WORK_PROMPT);
-      setCanResume(false);
-      setRunNotice("");
-      setRunning(true);
-      setPolling(true);
-    } catch (error) {
-      toast.error("继续执行失败：" + (error as Error).message);
     } finally {
       setSending(false);
     }
@@ -843,7 +888,7 @@ function ChatView({
     if (stopping) return;
     setStopping(true);
     try {
-      await api.stopConversation(conv.id);
+      await api.stopConversation(feedId);
     } catch (e) {
       toast.error("停止失败：" + (e as Error).message);
     } finally {
@@ -868,9 +913,20 @@ function ChatView({
         )}
         {running && <LiveBadge />}
         <SideQuestionButton side={side} />
-        <Button variant="outline" size="sm" onClick={() => setTrafficOpen(true)}>流量记录</Button>
-        <Button variant="outline" size="sm" onClick={() => setOASTOpen(true)}>{oastText("title")}</Button>
-        <Button variant="outline" size="sm" onClick={() => setExplorationOpen(true)}><Network className="size-3.5" />{explorationText("title")}</Button>
+        {sourceOnly ? <>
+          <Button variant="outline" size="sm" onClick={() => setExplorationOpen(true)}><Network className="size-3.5" />探索链路图</Button>
+          {firmwareOnly && <Button variant="outline" size="sm" render={<Link href={conv.firmware_project_id && conv.firmware_run_id ? `/firmware-audit/projects/${conv.firmware_project_id}/runs/${conv.firmware_run_id}/` : "/firmware-audit/projects/"} />}>固件项目与报告</Button>}
+          {segments.length > 1 && <Select value={String(segment ?? "")} onValueChange={value => setSegment(Number(value))} disabled={running || sending}>
+            <SelectTrigger size="sm" className="w-32" aria-label="主对话分段"><SelectValue>{segment === 0 ? "原始对话" : `对话 ${segment}`}</SelectValue></SelectTrigger>
+            <SelectContent>{segments.map(item => <SelectItem key={item.seq} value={String(item.seq)}>{item.seq === 0 ? "原始对话" : `对话 ${item.seq}`}</SelectItem>)}</SelectContent>
+          </Select>}
+          <Button variant="outline" size="sm" render={<Link href={`${firmwareOnly ? "/firmware-audit/tasks" : intranetOnly ? "/internal-pentest/tasks" : "/code-audit/tasks"}/${taskId}/`} />}><Network className="size-3.5" />AI 任务</Button>
+          <Button variant="outline" size="sm" render={<Link href={`/ai/tool-executions/?source=${firmwareOnly ? FIRMWARE_AGENT : intranetOnly ? INTRANET_AGENT : CODE_AUDIT_AGENT}`} />}>工具执行</Button>
+        </> : <>
+          <Button variant="outline" size="sm" onClick={() => setTrafficOpen(true)}>流量记录</Button>
+          <Button variant="outline" size="sm" onClick={() => setOASTOpen(true)}>{oastText("title")}</Button>
+          <Button variant="outline" size="sm" onClick={() => setExplorationOpen(true)}><Network className="size-3.5" />{explorationText("title")}</Button>
+        </>}
         <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs max-sm:w-full max-sm:flex-wrap">
           {tokenTotal.turns > 0 && (
             <span title="agent 循环轮次（模型调用次数）" className="tabular-nums">
@@ -885,7 +941,12 @@ function ChatView({
         </div>
       </div>
 
+      {segmentError && <div role="alert" className="border-b px-4 py-2 text-sm text-destructive">{segmentError}</div>}
       {viewingHistory && <div className="flex items-center justify-between border-t px-4 py-2 text-xs text-muted-foreground"><span>正在查看历史记录</span><Button variant="ghost" size="sm" onClick={() => void loadLatest()}>回到最新</Button></div>}
+      {!running && !polling && !connectionError && !runNotice && latestTurn?.kind === "result" && <div role="status" className="flex items-center justify-between gap-2 border-t px-4 py-2 text-sm">
+        <span>{latestTurn.is_error ? "本轮执行异常，错误说明已保存。" : "本轮已结束，最终答复已保存。"}</span>
+        <Button variant="outline" size="sm" onClick={() => void loadLatest()}>{latestTurn.is_error ? "查看错误说明" : "查看最终答复"}</Button>
+      </div>}
       <ApprovalExecutionFocus focus={approvalFocus} history={focusHistory} />
 
       {/* messages */}
@@ -900,7 +961,7 @@ function ChatView({
               {hasMore && (
                 <div className="text-muted-foreground/70 pb-2 text-center text-[11px]">向上滚动加载更早的消息…</div>
               )}
-              <Transcript activity={messages} live={running} chat fetchDetail={fetchDetail} focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined} />
+              <Transcript activity={messages} live={running} chat taskId={sourceOnly ? taskId : undefined} fetchDetail={fetchDetail} focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined} />
               {running && !viewingHistory && livePreview.text && <div className="mt-3 rounded-md border bg-muted/30 p-3">
                 <div className="mb-2 text-xs text-muted-foreground">{livePreview.kind === "thinking" ? "正在思考" : "正在生成"}</div>
                 <pre className="whitespace-pre-wrap break-words font-sans text-sm">{livePreview.text}</pre>
@@ -912,21 +973,21 @@ function ChatView({
 
       {(connectionError || runNotice || (polling && !running)) && <div role="status" className="border-t px-4 py-2 text-sm text-muted-foreground">
         {connectionError ? "连接暂时不可用，正在重新获取执行记录…" : polling && !running ? "正在补齐执行记录…" : runNotice}
-        {canResume && !running && !polling && !connectionError && !viewingHistory && !conv.review_read_only && <Button variant="outline" size="sm" className="ml-2" disabled={sending} onClick={() => void resumeSavedWork()}>继续未完成步骤</Button>}
       </div>}
 
       <Composer
         value={input}
         onChange={setInput}
         onSend={send}
-        disabled={running || sending || !!conv.review_read_only}
+        sourceOnly={sourceOnly}
+        disabled={running || sending || segment === null || !!conv.review_read_only}
         allowBtw={!conv.review_read_only}
-        placeholder={conv.review_read_only ? "历史审查会话只读，可查看执行记录。" : running ? "Agent 正在回复，可输入 /btw 提问…" : "输入消息，@ 引用记录，Enter 发送"}
+        placeholder={conv.review_read_only ? "历史审查会话只读，可查看执行记录。" : running ? "Agent 正在回复，可输入 /btw 提问…" : firmwareOnly ? "输入固件分析目标或问题，Enter 发送" : intranetOnly ? "输入内网评估目标或问题，Enter 发送" : sourceOnly ? "输入代码审计问题，Enter 发送" : "输入消息，@ 引用记录，Enter 发送"}
         running={running}
         onStop={stop}
         stopDisabled={stopping}
         attachments={attachments}
-        onPickFiles={pickFiles}
+        onPickFiles={!sourceOnly && api.chatUpload ? pickFiles : undefined}
         onRemoveAttachment={(path) => setAttachments((p) => p.filter((x) => x.path !== path))}
         uploading={uploading}
       />
@@ -951,8 +1012,8 @@ function ChatView({
       </Dialog>
       <Dialog open={explorationOpen} onOpenChange={setExplorationOpen}>
         <DialogContent className="max-h-[95vh] w-[96vw] max-w-[96vw]! overflow-hidden">
-          <DialogHeader><DialogTitle>{explorationText("title")}</DialogTitle><DialogDescription>{explorationText("description")}</DialogDescription></DialogHeader>
-          {explorationOpen && <ConversationExploration conversationId={conv.id} running={running} />}
+          <DialogHeader><DialogTitle>{firmwareOnly ? "固件安全分析探索链路图" : intranetOnly ? "内网评估探索链路图" : sourceOnly ? "代码审计探索链路图" : explorationText("title")}</DialogTitle><DialogDescription>{sourceOnly ? "展示当前任务中实际登记的目标、意图、事实与发现，支持缩放、拖动和节点详情。" : explorationText("description")}</DialogDescription></DialogHeader>
+          {explorationOpen && (sourceOnly ? <CodeAuditExploration taskId={taskId} workbenchKind={firmwareOnly ? "firmware_audit" : intranetOnly ? "internal_pentest" : "code_audit"} /> : <ConversationExploration conversationId={conv.id} running={running} />)}
         </DialogContent>
       </Dialog>
     </SideQuestionWorkspace>
@@ -976,6 +1037,7 @@ const ConversationItem = React.memo(function ConversationItem({
   onCancelRename,
   onTogglePinned,
   onDelete,
+  canDelete = true,
   selectionMode,
   selectedForDelete,
   onSelectedForDeleteChange,
@@ -992,12 +1054,14 @@ const ConversationItem = React.memo(function ConversationItem({
   onCommitRename: (id: string, title: string) => void;
   onCancelRename: () => void;
   onTogglePinned: (conversation: Conversation) => void;
-  onDelete: (id: string) => void;
+  onDelete: (id: string, deleteVulnerabilities: boolean) => void;
+  canDelete?: boolean;
   selectionMode: boolean;
   selectedForDelete: boolean;
   onSelectedForDeleteChange: (id: string, checked: boolean) => void;
 }) {
   const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const [deleteVulnerabilities, setDeleteVulnerabilities] = React.useState(false);
   const renameInputRef = React.useRef<HTMLInputElement>(null);
   const cancelRenameRef = React.useRef(false);
   const pinned = conversationIsPinned(conv);
@@ -1100,24 +1164,25 @@ const ConversationItem = React.memo(function ConversationItem({
               {pinned ? "取消置顶" : "置顶"}
             </DropdownMenuItem>
           </DropdownMenuGroup>
-          <DropdownMenuSeparator />
+          {canDelete && <><DropdownMenuSeparator />
           <DropdownMenuGroup>
-            <DropdownMenuItem variant="destructive" onClick={() => setDeleteOpen(true)}>
+            <DropdownMenuItem variant="destructive" onClick={() => { setDeleteVulnerabilities(false); setDeleteOpen(true); }}>
               <Trash2Icon />
               删除
             </DropdownMenuItem>
-          </DropdownMenuGroup>
+          </DropdownMenuGroup></>}
         </DropdownMenuContent>
       </DropdownMenu>
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>删除对话「{conv.title || "新对话"}」？</AlertDialogTitle>
-            <AlertDialogDescription>此操作不可撤销，将删除执行记录、原始会话、文件和流量；若有关联的自动任务，也会取消尚未完成的任务。已归集的资产、漏洞保留。</AlertDialogDescription>
+            <AlertDialogDescription>{[FIRMWARE_AGENT, INTRANET_AGENT, CODE_AUDIT_AGENT].includes(conv.agent_key) ? "将停止当前回复并清理对话历史和会话日志。与任务共用的文件将在删除任务时清理。" : "将删除消息、执行记录、审批记录及生成文件，并取消关联的未完成自动任务。此操作不可撤销。"}</AlertDialogDescription>
           </AlertDialogHeader>
+          <DeleteVulnerabilitiesChoice value={deleteVulnerabilities} onChange={setDeleteVulnerabilities} />
           <AlertDialogFooter>
             <AlertDialogCancel variant="outline">取消</AlertDialogCancel>
-            <AlertDialogAction onClick={() => onDelete(conv.id)}>删除</AlertDialogAction>
+            <AlertDialogAction onClick={() => onDelete(conv.id, deleteVulnerabilities)}>删除</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -1163,7 +1228,10 @@ function AgentGroupHeader({
   );
 }
 
-export default function ChatPage() {
+function ChatWorkspace() {
+  const { api } = React.useContext(ChatWorkspaceContext);
+  const canDelete = Boolean(api.deleteConversation);
+  const collapsedKey = COLLAPSED_AGENTS_KEY;
   const [agents, setAgents] = React.useState<Agent[]>([]);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [convs, setConvs] = React.useState<Conversation[]>([]);
@@ -1190,6 +1258,7 @@ export default function ChatPage() {
   const [selectionMode, setSelectionMode] = React.useState(false);
   const [bulkDeleteOpen, setBulkDeleteOpen] = React.useState(false);
   const [bulkDeleting, setBulkDeleting] = React.useState(false);
+  const [bulkDeleteVulnerabilities, setBulkDeleteVulnerabilities] = React.useState(false);
   const [visibleConversationCount, setVisibleConversationCount] = React.useState(CONVERSATION_LIST_PAGE);
   // Collapsed agent groups. Hydrated from localStorage after mount (not a lazy
   // useState init) so the server and client render the same first pass.
@@ -1210,7 +1279,7 @@ export default function ChatPage() {
     } catch {
       // Preserve the selected transcript and list on a transient poll failure.
     }
-  }, []);
+  }, [api]);
   React.useEffect(() => {
     api
       .agents()
@@ -1224,12 +1293,13 @@ export default function ChatPage() {
       .catch(() => {
         /* The conversation remains usable without profile labels. */
       });
-  }, []);
+  }, [api]);
 
   // One list poll supplies runtime state for all sidebar rows, including the
   // unselected ones. Await completion so slow requests do not overlap.
   React.useEffect(() => {
     let disposed = false;
+    const listSequence = conversationListSeq;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       await reloadConvs();
@@ -1238,7 +1308,7 @@ export default function ChatPage() {
     void poll();
     return () => {
       disposed = true;
-      conversationListSeq.current++;
+      listSequence.current++;
       clearTimeout(timer);
     };
   }, [reloadConvs]);
@@ -1253,7 +1323,7 @@ export default function ChatPage() {
   }, [convs]);
 
   React.useEffect(() => {
-    const raw = getLocalStorageValue(COLLAPSED_AGENTS_KEY);
+    const raw = getLocalStorageValue(collapsedKey);
     if (!raw) return;
     try {
       const keys = JSON.parse(raw);
@@ -1262,16 +1332,16 @@ export default function ChatPage() {
     } catch {
       // Corrupted entry → start with everything expanded.
     }
-  }, []);
+  }, [collapsedKey]);
 
   const toggleAgentCollapsed = React.useCallback((key: string) => {
     setCollapsedAgents((current) => {
       const next = new Set(current);
       if (!next.delete(key)) next.add(key);
-      setLocalStorageValue(COLLAPSED_AGENTS_KEY, JSON.stringify([...next]));
+      setLocalStorageValue(collapsedKey, JSON.stringify([...next]));
       return next;
     });
-  }, []);
+  }, [collapsedKey]);
 
   // Restore the open conversation from the URL (?c=<id>) on mount, so a refresh
   // returns to the same thread instead of the empty draft view. Runs after
@@ -1279,8 +1349,8 @@ export default function ChatPage() {
   React.useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     setSourceRequested(params.has("approval"));
-    const c = params.get("c");
-    if (c && /^[0-9a-f-]{36}$/.test(c)) setSelectedId(c);
+    const c = params.get("c") || params.get("task");
+    if (c && (/^[1-9]\d*$/.test(c) || /^(?:intranet|firmware):[1-9]\d*$/.test(c) || /^[0-9a-f-]{36}$/.test(c))) { setSelectedId(c); if (/^(?:(?:intranet|firmware):)?[1-9]\d*$/.test(c)) setSourceRequested(true); }
   }, []);
   // Mirror the current selection into the URL (replaceState → no history spam). A
   // selectedId with no matching conversation (e.g. a stale ?c=, or a just-created
@@ -1346,9 +1416,10 @@ export default function ChatPage() {
     setRenamingId(null);
   }
 
+  const deletableConversations = filteredConversations;
   const selectedConversationCount = selectedConversationIds.size;
   const allConversationsSelected =
-    filteredConversations.length > 0 && selectedConversationCount === filteredConversations.length;
+    deletableConversations.length > 0 && selectedConversationCount === deletableConversations.length;
   const someConversationsSelected = selectedConversationCount > 0 && !allConversationsSelected;
   let conversationHeaderChecked: boolean | "indeterminate" = false;
   if (allConversationsSelected) conversationHeaderChecked = true;
@@ -1365,7 +1436,7 @@ export default function ChatPage() {
 
   function toggleAllConversations(checked: boolean) {
     setSelectedConversationIds(
-      checked ? new Set(filteredConversations.map((conversation) => conversation.id)) : new Set(),
+      checked ? new Set(deletableConversations.map((conversation) => conversation.id)) : new Set(),
     );
   }
 
@@ -1375,9 +1446,10 @@ export default function ChatPage() {
   }
 
   const del = React.useCallback(
-    async (id: string) => {
+    async (id: string, deleteVulnerabilities: boolean) => {
       try {
-        const result = await api.deleteConversation(id);
+        if (!api.deleteConversation) return;
+        const result = await api.deleteConversation(id, deleteVulnerabilities);
         const deleted = result.items.find((item) => item.id === id);
         if (!deleted?.ok) throw new Error(deleted?.error || "对话删除未成功");
         // Discard any list request started before the deletion committed.
@@ -1391,39 +1463,39 @@ export default function ChatPage() {
           return next;
         });
         if (deleted.error) toast.warning(deleted.error);
-        else if (deleted.cleanupPending) toast.warning("对话已删除，文件清理正在排队重试");
+        if (deleted.cleanupPending) toast.info("对话已删除，关联文件正在后台清理");
         void reloadConvs();
       } catch (e) {
         toast.error("删除失败：" + (e as Error).message);
       }
     },
-    [reloadConvs],
+    [api, reloadConvs],
   );
 
   async function deleteSelectedConversations() {
     const ids = [...selectedConversationIds];
-    if (ids.length === 0 || bulkDeleting) return;
+    if (ids.length === 0 || bulkDeleting || !api.deleteConversations) return;
     setBulkDeleting(true);
     const deleted = new Set<string>();
     const failed: { id: string; error: string }[] = [];
-    let cleanupPending = 0;
     try {
       for (let offset = 0; offset < ids.length; offset += 100) {
-        const result = await api.deleteConversations(ids.slice(offset, offset + 100));
+        const result = await api.deleteConversations(ids.slice(offset, offset + 100), bulkDeleteVulnerabilities);
         for (const item of result.items) {
-          if (item.ok && item.cleanupPending) cleanupPending++;
           if (item.ok) deleted.add(item.id);
           else failed.push({ id: item.id, error: item.error ?? "对话不存在" });
         }
       }
       if (deleted.has(selectedId ?? "")) selectConversation(null);
+      // Apply successful items before polling, including partial bulk failures.
+      conversationListSeq.current++;
+      setConvs((current) => current.filter((conversation) => !deleted.has(conversation.id)));
       setSelectedConversationIds((current) => {
         const next = new Set(current);
         for (const id of deleted) next.delete(id);
         return next;
       });
       if (deleted.size > 0) toast.success(`已删除 ${deleted.size} 个对话`);
-      if (cleanupPending > 0) toast.warning(`${cleanupPending} 个对话的文件清理正在排队重试`);
       if (failed.length > 0) {
         const details = failed
           .slice(0, 3)
@@ -1454,7 +1526,7 @@ export default function ChatPage() {
         toast.error(`${pinned ? "取消置顶" : "置顶"}失败：${(e as Error).message}`);
       }
     },
-    [reloadConvs],
+    [api, reloadConvs],
   );
 
   const startRename = React.useCallback((c: Conversation) => {
@@ -1473,13 +1545,14 @@ export default function ChatPage() {
         toast.error("重命名失败：" + (e as Error).message);
       }
     },
-    [reloadConvs],
+    [api, reloadConvs],
   );
   const cancelRename = React.useCallback(() => setRenamingId(null), []);
 
   return (
     <div
       data-content-padding="false"
+      data-chat-workspace="unified"
       className="flex h-[calc(100svh-3rem)] min-w-0 flex-col overflow-hidden p-3 sm:p-4 md:h-[calc(100svh-4rem)] md:p-6"
     >
       <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(10rem,15rem)_minmax(0,1fr)] gap-3 md:grid-cols-[18rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:gap-4">
@@ -1517,7 +1590,7 @@ export default function ChatPage() {
                     indeterminate={conversationHeaderChecked === "indeterminate"}
                     onCheckedChange={(checked) => toggleAllConversations(checked === true)}
                     aria-label="选择当前筛选的全部对话"
-                    disabled={filteredConversations.length === 0 || bulkDeleting}
+                    disabled={deletableConversations.length === 0 || bulkDeleting}
                   />
                   <span className="text-muted-foreground min-w-0 flex-1 text-xs tabular-nums">
                     {selectedConversationCount > 0 ? `已选 ${selectedConversationCount} 个` : conversationCountLabel}
@@ -1527,7 +1600,7 @@ export default function ChatPage() {
                       size="sm"
                       variant="destructive"
                       disabled={bulkDeleting}
-                      onClick={() => setBulkDeleteOpen(true)}
+                      onClick={() => { setBulkDeleteVulnerabilities(false); setBulkDeleteOpen(true); }}
                     >
                       <Trash2Icon data-icon="inline-start" />
                       删除
@@ -1542,16 +1615,16 @@ export default function ChatPage() {
                   <span className="text-muted-foreground min-w-0 flex-1 text-xs tabular-nums">
                     {conversationCountLabel}
                   </span>
-                  <Button
+                  {canDelete && <Button
                     size="sm"
                     variant="ghost"
                     className="text-muted-foreground"
                     onClick={() => setSelectionMode(true)}
-                    disabled={filteredConversations.length === 0}
+                    disabled={deletableConversations.length === 0}
                   >
                     <ListChecksIcon data-icon="inline-start" />
                     多选
-                  </Button>
+                  </Button>}
                 </div>
               ))}
           </div>
@@ -1583,6 +1656,7 @@ export default function ChatPage() {
                   onCancelRename={cancelRename}
                   onTogglePinned={togglePinned}
                   onDelete={del}
+                  canDelete={canDelete}
                   selectionMode={selectionMode}
                   selectedForDelete={selectedConversationIds.has(c.id)}
                   onSelectedForDeleteChange={toggleConversationSelected}
@@ -1615,6 +1689,7 @@ export default function ChatPage() {
                           onCancelRename={cancelRename}
                           onTogglePinned={togglePinned}
                           onDelete={del}
+                          canDelete={canDelete}
                           selectionMode={selectionMode}
                           selectedForDelete={selectedConversationIds.has(c.id)}
                           onSelectedForDeleteChange={toggleConversationSelected}
@@ -1652,7 +1727,7 @@ export default function ChatPage() {
             />
           ) : sourceRequested ? (
             <div role="status" className="p-6 text-sm text-muted-foreground">
-              {convsLoaded ? "对话已被删除" : "正在加载对应对话…"}
+              {convsLoaded ? "对话不存在或已被删除。" : "正在加载对应对话…"}
             </div>
           ) : (
             <DraftChat
@@ -1681,8 +1756,9 @@ export default function ChatPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>删除选中的 {selectedConversationCount} 个对话？</AlertDialogTitle>
-            <AlertDialogDescription>对话消息和执行记录将一并删除；关联的未完成自动任务也会取消。此操作不可撤销。</AlertDialogDescription>
+            <AlertDialogDescription>将删除所选对话及其消息、执行记录和生成文件。工作台对话与任务共用的文件将在删除任务时清理。此操作不可撤销。</AlertDialogDescription>
           </AlertDialogHeader>
+          <DeleteVulnerabilitiesChoice value={bulkDeleteVulnerabilities} onChange={setBulkDeleteVulnerabilities} disabled={bulkDeleting} />
           <AlertDialogFooter>
             <AlertDialogCancel variant="outline" disabled={bulkDeleting}>取消</AlertDialogCancel>
             <AlertDialogAction
@@ -1701,4 +1777,9 @@ export default function ChatPage() {
       </AlertDialog>
     </div>
   );
+}
+
+export default function ChatPage({ initialAgent }: { initialAgent?: string } = {}) {
+  const value = React.useMemo(() => ({ api: defaultChatAPI, initialAgent }), [initialAgent]);
+  return <ChatWorkspaceContext.Provider value={value}><ChatWorkspace /></ChatWorkspaceContext.Provider>;
 }

@@ -26,7 +26,11 @@ func (s *TaskStore) ListMainTranscript(ctx context.Context, user int, taskID int
 	err = s.db.WithContext(ctx).Raw(`SELECT a.id,a.node_id,COALESCE(a.worker,'') AS worker,COALESCE(a.kind,'') AS kind,COALESCE(a.tool,'') AS tool,COALESCE(a.tool_use_id,'') AS tool_use_id,a.is_error,COALESCE(a.summary,'') AS summary,COALESCE(a.main_seg,0) AS main_seg,a.created_at
       FROM tianqiong_ai.activity a WHERE a.exploration_id=? AND a.worker='mainagent' AND COALESCE(a.main_seg,0)=?
       AND a.kind IN ('human_message','assistant_message','thinking','text','tool_use','tool_result','intercept_request','result')
-      AND (a.kind<>'assistant_message' OR a.execution_id IS NULL OR NOT EXISTS(SELECT 1 FROM tianqiong_ai.activity r WHERE r.exploration_id=a.exploration_id AND r.execution_id=a.execution_id AND r.worker='mainagent' AND r.kind='result'))
+	  AND (a.kind<>'assistant_message' OR a.execution_id IS NULL OR NOT EXISTS(
+	    SELECT 1 FROM tianqiong_ai.activity r WHERE r.exploration_id=a.exploration_id
+	    AND r.execution_id=a.execution_id AND r.worker='mainagent' AND r.kind='result' AND r.id<a.id
+	    AND COALESCE(r.main_seg,0)=COALESCE(a.main_seg,0) AND r.is_error=a.is_error
+	    AND COALESCE(NULLIF(r.detail,''),r.summary,'')=COALESCE(a.summary,'')))
       AND (?=0 OR a.id<?) ORDER BY a.id DESC LIMIT 101`, task.ExplorationID, segment, before, before).Scan(&items).Error
 	return items, err
 }

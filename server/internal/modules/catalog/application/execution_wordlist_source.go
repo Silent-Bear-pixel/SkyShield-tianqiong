@@ -18,6 +18,14 @@ func NewExecutionWordlistSource(queryService *WordlistQueryService) *ExecutionWo
 	return &ExecutionWordlistSource{queryService: queryService}
 }
 
+// List returns the catalog without refreshing files or writing management metadata.
+func (source *ExecutionWordlistSource) List(ctx context.Context) ([]Wordlist, error) {
+	if source == nil || source.queryService == nil {
+		return nil, errExecutionWordlistSourceNotInitialized
+	}
+	return source.queryService.ListExecutionWordlists(ctx)
+}
+
 // GetByResourceName returns persisted wordlist metadata under the caller context.
 func (source *ExecutionWordlistSource) GetByResourceName(ctx context.Context, resourceName string) (*Wordlist, error) {
 	if source == nil || source.queryService == nil {

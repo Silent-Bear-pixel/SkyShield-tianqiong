@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/Autumn-27/artex/agent"
 	"github.com/google/uuid"
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	"github.com/yyhuni/lunafox/server/internal/httpoutbound"
 	"io"
 	"net/http"
@@ -181,7 +182,7 @@ func (f *LLMProfileFacade) FetchModels(ctx context.Context, user int, input Mode
 	}
 	transport := &http.Transport{Proxy: cfg.ProxyResolver}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: httpclient.WithBrowserHeaders(transport), Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var lastErr error
 	emptyOK := false
 	for _, endpoint := range candidates {

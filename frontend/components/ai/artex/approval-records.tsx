@@ -2,6 +2,7 @@
 "use client";
 
 import * as React from "react";
+import { BulkRecordDelete } from "@/components/ai/bulk-record-delete";
 
 import {
   BotIcon,
@@ -649,12 +650,14 @@ function ApprovalTable({
   decide,
   revision,
   label,
+  selection,
 }: {
   rows: InterceptApprovalRow[];
   busy: boolean;
   decide: Decide;
   revision: number;
   label: string;
+  selection?: { ids: Set<number>; toggle: (id: number, value: boolean) => void; all: (value: boolean) => void };
 }) {
   const [expanded, setExpanded] = React.useState<Set<number>>(() => new Set());
   const columns = React.useSyncExternalStore(subscribeColumns, visibleColumnCount, serverColumnCount);
@@ -671,6 +674,7 @@ function ApprovalTable({
     <Table className="table-fixed" aria-label={label}>
       <TableHeader>
         <TableRow>
+          {selection && <TableHead className="w-10"><input type="checkbox" aria-label="全选本页审批记录" checked={rows.length > 0 && rows.every(row => selection.ids.has(row.id))} onChange={event => selection.all(event.target.checked)} /></TableHead>}
           <TableHead className="w-10">
             <span className="sr-only">展开详情</span>
           </TableHead>
@@ -695,6 +699,7 @@ function ApprovalTable({
                 className="cursor-pointer"
                 onClick={() => toggle(row.id)}
               >
+                {selection && <TableCell onClick={event => event.stopPropagation()}><input type="checkbox" aria-label={`选择审批记录 #${row.id}`} checked={selection.ids.has(row.id)} onChange={event => selection.toggle(row.id, event.target.checked)} /></TableCell>}
                 <TableCell>
                   <Button
                     variant="ghost"
@@ -742,7 +747,7 @@ function ApprovalTable({
               </TableRow>
               {open ? (
                 <TableRow className="hover:bg-transparent has-aria-expanded:bg-transparent">
-                  <TableCell colSpan={columns} className="whitespace-normal p-0">
+                  <TableCell colSpan={columns + (selection ? 1 : 0)} className="whitespace-normal p-0">
                     <section id={panelID} aria-label={`审批详情 #${row.id}`}>
                       <ApprovalDetail row={row} busy={busy} decide={decide} revision={revision} />
                     </section>
@@ -773,6 +778,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const [pendingError, setPendingError] = React.useState("");
   const [deciding, setDeciding] = React.useState(false);
   const [revision, setRevision] = React.useState(0);
+  const [selectedRecords, setSelectedRecords] = React.useState<Set<number>>(new Set());
   const request = React.useRef(0);
   const decisionLock = React.useRef(false);
   const filterID = React.useId();
@@ -1085,7 +1091,13 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           </Empty>
         ) : null}
         {rows.length ? (
-          <ApprovalTable rows={rows} busy={deciding} decide={decide} revision={revision} label="审批记录列表" />
+          <div className="flex flex-col gap-2"><div className="flex justify-end"><BulkRecordDelete kind="approval" ids={rows.filter(row => selectedRecords.has(row.id)).map(row => String(row.id))} onDeleted={async ids => {
+          request.current++;
+          setSelectedRecords(current => new Set([...current].filter(id => !ids.includes(String(id)))));
+          setRows(current => current.filter(row => !ids.includes(String(row.id))));
+          setRevision(value => value + 1);
+          await latestLoad.current(true);
+        }} /></div><ApprovalTable rows={rows} busy={deciding} decide={decide} revision={revision} label="审批记录列表" selection={{ ids: selectedRecords, toggle: (id, value) => setSelectedRecords(current => { const next = new Set(current); if (value) next.add(id); else next.delete(id); return next }), all: value => setSelectedRecords(value ? new Set(rows.map(row => row.id)) : new Set()) }} /></div>
         ) : null}
         {!loading && !error ? (
           <TablePagination

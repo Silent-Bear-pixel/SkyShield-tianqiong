@@ -79,6 +79,38 @@ func (s *LLMUsageStore) InsertLLMRecording(ctx context.Context, id string, item 
 		}
 	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Serialize late model responses with resource deletion. A completed
+		// request must not recreate recording payloads after their owner is gone.
+		if item.ConversationID != "" {
+			var id string
+			err := tx.Raw(`SELECT id::text FROM ai_conversation WHERE id=? AND tenant_id=? AND owner_user_id=? FOR SHARE`, item.ConversationID, assets.DefaultTenantID, item.UserID).Row().Scan(&id)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if lease.TaskID > 0 {
+			var id int64
+			err := tx.Raw(`SELECT id FROM ai_task WHERE id=? AND tenant_id=? AND owner_user_id=? AND deleted_at IS NULL FOR SHARE`, lease.TaskID, assets.DefaultTenantID, item.UserID).Row().Scan(&id)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if item.Worker == "mainagent" {
+				var deleted bool
+				if err = tx.Raw(`SELECT EXISTS(SELECT 1 FROM ai_resource_deletion WHERE task_id=? AND kind='task_conversation')`, lease.TaskID).Scan(&deleted).Error; err != nil {
+					return err
+				}
+				if deleted {
+					return nil
+				}
+			}
+		}
+
 		if lease.TaskID > 0 {
 			if err := tx.Exec(`INSERT INTO ai_llm_record_epoch(tenant_id,owner_user_id,task_id) VALUES(?::uuid,?,?) ON CONFLICT DO NOTHING`, assets.DefaultTenantID, item.UserID, lease.TaskID).Error; err != nil {
 				return err

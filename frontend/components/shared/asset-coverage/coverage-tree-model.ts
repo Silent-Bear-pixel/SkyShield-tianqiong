@@ -3,7 +3,7 @@ import type { CoverageGraph, CoverageKind, CoverageNode } from "@/types/asset-co
 export const COVERAGE_TREE_PAGE_SIZE = 40
 export const COVERAGE_TREE_ROOTS = "coverage-tree-roots"
 
-const kindOrder: CoverageKind[] = ["company", "root_domain", "subdomain", "ip", "service", "app", "endpoint"]
+const kindOrder: CoverageKind[] = ["company", "project", "subnet", "host", "root_domain", "subdomain", "ip", "service", "app", "endpoint"]
 
 export type CoverageTreeIndex = {
   nodes: Map<string, CoverageNode>
@@ -92,21 +92,27 @@ export function buildCoverageTree(graph: CoverageGraph): CoverageTreeIndex {
   return { nodes, roots, children, parents, primaryParent }
 }
 
-export function initialCoverageTreeState(index: CoverageTreeIndex): CoverageTreeState {
+export function initialCoverageTreeState(index: CoverageTreeIndex, expandKinds: readonly CoverageKind[] = []): CoverageTreeState {
   const root = index.roots[0]
   const groups = new Set<string>()
+  const nodes = new Set(root ? [root.key] : [])
   if (root) {
     const firstKind = kindOrder.find(kind => index.children.get(root.key)?.has(kind))
     if (firstKind) groups.add(coverageTreeGroupId(root.key, firstKind))
   }
-  return { nodes: new Set(root ? [root.key] : []), groups, limits: new Map() }
+  if (expandKinds.length) {
+    for (const node of index.nodes.values()) {
+      if (expandKinds.includes(node.kind) && index.children.has(node.key)) nodes.add(node.key)
+    }
+  }
+  return { nodes, groups, limits: new Map() }
 }
 
 function searchable(node: CoverageNode) {
-  return [node.label, node.kind, node.domain, node.root_domain, node.ip, node.url, node.port, node.service_type, node.app_name, node.page_title, node.status_code].filter(value => value != null).join(" ").toLocaleLowerCase()
+  return [node.label, node.kind, node.domain, node.root_domain, node.ip, node.hostname, node.url, node.port, node.service_type, node.app_name, node.page_title, node.status_code].filter(value => value != null).join(" ").toLocaleLowerCase()
 }
 
-export function coverageTreeRows(index: CoverageTreeIndex, state: CoverageTreeState, rawQuery: string) {
+export function coverageTreeRows(index: CoverageTreeIndex, state: CoverageTreeState, rawQuery: string, grouped = true) {
   const query = rawQuery.trim().toLocaleLowerCase()
   const matches = new Set<string>()
   const needed = new Set<string>()
@@ -123,6 +129,14 @@ export function coverageTreeRows(index: CoverageTreeIndex, state: CoverageTreeSt
   const allowed = (node: CoverageNode) => !query || needed.has(node.key)
   const rows: CoverageTreeRow[] = []
   const stack: CoverageTreeRow[] = []
+  const pushChildren = (parent: string, groupId: string, items: CoverageNode[], depth: number) => {
+    const limit = state.limits.get(groupId) ?? COVERAGE_TREE_PAGE_SIZE
+    if (items.length > limit) stack.push({ type: "more", id: `more:${groupId}`, depth, groupId, remaining: items.length - limit })
+    for (const node of items.slice(0, limit).reverse()) {
+      const reference = index.primaryParent.get(node.key) !== parent
+      stack.push({ type: "asset", id: `asset:${JSON.stringify([parent, node.key])}`, depth, node, reference, expandable: !reference && index.children.has(node.key) })
+    }
+  }
   const roots = index.roots.filter(allowed)
   const rootLimit = state.limits.get(COVERAGE_TREE_ROOTS) ?? COVERAGE_TREE_PAGE_SIZE
   if (roots.length > rootLimit) stack.push({ type: "more", id: COVERAGE_TREE_ROOTS, depth: 0, groupId: COVERAGE_TREE_ROOTS, remaining: roots.length - rootLimit })
@@ -138,17 +152,16 @@ export function coverageTreeRows(index: CoverageTreeIndex, state: CoverageTreeSt
         const items = (groups.get(kind) ?? []).filter(allowed)
         if (!items.length) continue
         const groupId = coverageTreeGroupId(row.node.key, kind)
-        stack.push({ type: "group", id: `group:${groupId}`, depth: row.depth + 1, groupId, kind, count: items.length, open: Boolean(query) || state.groups.has(groupId) })
+        if (grouped) {
+          stack.push({ type: "group", id: `group:${groupId}`, depth: row.depth + 1, groupId, kind, count: items.length, open: Boolean(query) || state.groups.has(groupId) })
+        } else {
+          pushChildren(row.node.key, groupId, items, row.depth + 1)
+        }
       }
     } else if (row.type === "group" && row.open) {
       const [parent, kind] = JSON.parse(row.groupId) as [string, CoverageKind]
       const items = (index.children.get(parent)?.get(kind) ?? []).filter(allowed)
-      const limit = state.limits.get(row.groupId) ?? COVERAGE_TREE_PAGE_SIZE
-      if (items.length > limit) stack.push({ type: "more", id: `more:${row.groupId}`, depth: row.depth + 1, groupId: row.groupId, remaining: items.length - limit })
-      for (const node of items.slice(0, limit).reverse()) {
-        const reference = index.primaryParent.get(node.key) !== parent
-        stack.push({ type: "asset", id: `asset:${JSON.stringify([parent, node.key])}`, depth: row.depth + 1, node, reference, expandable: !reference && index.children.has(node.key) })
-      }
+      pushChildren(parent, row.groupId, items, row.depth + 1)
     }
   }
   return { rows, matches: matches.size }

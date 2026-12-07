@@ -119,11 +119,23 @@ func TestAgentTriggerBackgroundConversationsIsolatedPostgres(t *testing.T) {
 	if err = conversations.BeginRun(aiapp.WithAgentTriggerJob(ctx, claimed.ID), owner, claimed.ConversationID, run, instance, "fixture background report"); err != nil {
 		t.Fatal(err)
 	}
+	secondReport := insertJob(owner, "reporter", "501/event/9999999", "queued", nil)
+	if next, e := jobs.ClaimAgentJob(ctx); e != nil || next != nil {
+		t.Fatalf("Reporter consumed another slot while a report was running: %+v %v", next, e)
+	}
 	assertList([]string{manual}, []string{claimed.ConversationID})
 	if err = conversations.FinishRun(ctx, owner, claimed.ConversationID, run, instance, "completed"); err != nil {
 		t.Fatal(err)
 	}
 	if err = jobs.ReconcileAgentJobs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	nextReport, err := jobs.ClaimAgentJob(ctx)
+	if err != nil || nextReport == nil || nextReport.ID != secondReport {
+		t.Fatalf("queued report did not start after the previous report: %+v %v", nextReport, err)
+	}
+	assertList([]string{manual}, []string{nextReport.ConversationID})
+	if err = jobs.ReleaseAgentJob(ctx, nextReport.ID, false, "fixture complete"); err != nil {
 		t.Fatal(err)
 	}
 	if page, e := conversations.ReadConversationHistory(ctx, owner, claimed.ConversationID, 0, 20); e != nil || len(page.Items) == 0 {

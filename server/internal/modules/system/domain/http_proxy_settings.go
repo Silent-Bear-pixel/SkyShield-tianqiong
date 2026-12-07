@@ -16,6 +16,14 @@ type HTTPProxySettings struct {
 	UpdatedAt         time.Time
 }
 
+type HTTPProxyHealth struct {
+	State                         string
+	Attempts, Successes, Failures uint64
+	LatencyMS                     float64
+	InFlight                      int
+	LastUsedAt, CooldownUntil     *time.Time
+}
+
 type HTTPProxySettingsRepository interface {
 	GetHTTPProxySettings(ctx context.Context) (*HTTPProxySettings, error)
 	SaveHTTPProxySettings(ctx context.Context, settings HTTPProxySettings, updatedBy int) error

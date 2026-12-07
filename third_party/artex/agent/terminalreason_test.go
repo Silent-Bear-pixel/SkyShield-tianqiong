@@ -17,12 +17,28 @@ func TestReasonHintCoversEveryTerminalReason(t *testing.T) {
 		harness.ReasonCompleted, harness.ReasonEmptyResponse, harness.ReasonBlockingLimit, harness.ReasonImageError,
 		harness.ReasonModelError, harness.ReasonAbortedStreaming, harness.ReasonAbortedTools,
 		harness.ReasonPromptTooLong, harness.ReasonStopHookPrevented, harness.ReasonHookStopped,
-		harness.ReasonMaxTurns, harness.ReasonTimeout, harness.ReasonRunBudget,
+		harness.ReasonMaxTurns, harness.ReasonTimeout, harness.ReasonRunBudget, harness.ReasonPersistenceError,
 	}
 	for _, reason := range all {
 		if strings.TrimSpace(reasonHint[reason]) == "" {
 			t.Errorf("terminal reason %q has no explanation", reason)
 		}
+	}
+}
+
+func TestPersistenceFailureExplainsSavedEvidenceAndKeepsCause(t *testing.T) {
+	trace := &runTrace{startedAt: time.Now()}
+	trace.start("c1", "firmware_analyze", `{}`)
+	trace.done("c1")
+	_, detail := terminalText(context.Background(), &harness.Terminal{Reason: harness.ReasonPersistenceError,
+		Err: errors.New("checkpoint write failed"), Turns: 22}, trace)
+	for _, want := range []string{"persistence_error", "会话记录或检查点保存失败", "工具证据仍保留", "checkpoint write failed", "22 轮", "已正常返回"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("detail missing %q: %s", want, detail)
+		}
+	}
+	if strings.Contains(detail, "未知终态") || strings.Contains(detail, "达到运行预算") {
+		t.Fatalf("misleading terminal: %s", detail)
 	}
 }
 

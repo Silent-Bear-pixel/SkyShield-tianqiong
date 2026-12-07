@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -102,5 +103,36 @@ func TestChatRunnerRejectsUnsafeSessionPath(t *testing.T) {
 	}, nil)
 	if err == nil {
 		t.Fatal("unsafe session ID was accepted")
+	}
+}
+
+func TestIndependentChatUsesCurrentCredentialPolicyWhenResumed(t *testing.T) {
+	runner, err := NewChatRunner(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &recordingProvider{}
+	run := ChatRun{TenantID: "00000000-0000-0000-0000-000000000001", UserID: 1,
+		SessionID: "6c76a079-5df6-4e16-a420-65fa583b28cb", AgentKey: "pentest", Provider: provider,
+		SystemPrompt: "历史模板：凭证必须脱敏。", AdditionalPrompt: "仅分析 fixture.example.invalid。", MaxTurns: 1,
+		Message: "证据来自授权靶机，password=Fixture:p@$s&;='<>。"}
+	for _, message := range []string{run.Message, "继续生成报告"} {
+		run.Message = message
+		if _, err := runner.Run(t.Context(), run, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, request := range provider.requests {
+		system := strings.Join(request.System, "\n")
+		if !strings.Contains(system, agent.CredentialEvidenceInstructions) || strings.LastIndex(system, agent.CredentialEvidenceInstructions) <= strings.Index(system, run.AdditionalPrompt) {
+			t.Fatal("current display policy did not follow the saved administrator prompt")
+		}
+		if !strings.Contains(system, "仅分析 fixture.example.invalid") {
+			t.Fatal("unrelated task scope was removed")
+		}
+	}
+	resumed, _ := json.Marshal(provider.requests[len(provider.requests)-1].Messages)
+	if !strings.Contains(string(resumed), "Fixture:p@$s") {
+		t.Fatal("conversation history lost credential evidence")
 	}
 }

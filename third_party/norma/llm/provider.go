@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"fmt"
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	"iter"
 	"net/http"
 	"net/url"
@@ -214,10 +215,10 @@ func NewProvider(cfg Config) (Provider, error) {
 // (net/http's ProxyFromEnvironment). The transport is cloned from
 // http.DefaultTransport so it keeps the standard timeouts and connection pool.
 func defaultHTTPClient(proxy string) (*http.Client, error) {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr := httpclient.CloneDefaultTransport()
 	if proxy == "" {
 		tr.Proxy = http.ProxyFromEnvironment
-		return &http.Client{Transport: tr}, nil
+		return &http.Client{Transport: httpclient.WithBrowserHeaders(tr)}, nil
 	}
 	u, err := url.Parse(proxy)
 	if err != nil {
@@ -231,7 +232,7 @@ func defaultHTTPClient(proxy string) (*http.Client, error) {
 		return nil, fmt.Errorf("llm: unsupported proxy scheme %q (use http, https or socks5)", u.Scheme)
 	}
 	tr.Proxy = http.ProxyURL(u)
-	return &http.Client{Transport: tr}, nil
+	return &http.Client{Transport: httpclient.WithBrowserHeaders(tr)}, nil
 }
 
 func envOr(key, def string) string {

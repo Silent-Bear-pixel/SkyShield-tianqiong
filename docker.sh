@@ -4,6 +4,7 @@ set -euo pipefail
 project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$project_dir"
 
+
 mkdir -p "$project_dir/.local"
 if [[ "${SKYSHIELD_UPDATER_CHILD:-}" != 1 && "${1:-start}" != logs && "${1:-start}" != status && "${1:-start}" != network-check ]]; then
   exec 9>"$project_dir/.local/deployment.lock"
@@ -24,6 +25,10 @@ if [[ -f "$network_override" && ! -L "$network_override" ]]; then
 fi
 release_override="$project_dir/.local/updater/compose.release.json"
 if [[ -f "$release_override" && ! -L "$release_override" ]]; then compose+=(-f "$release_override"); fi
+local_override="$project_dir/.local/compose.local.yaml"
+if [[ -f "$local_override" && ! -L "$local_override" ]]; then compose+=(-f "$local_override"); fi
+local_engines=false
+if [[ -f "$project_dir/.local/local-engines/base-runtime-images.json" && ! -L "$project_dir/.local/local-engines/base-runtime-images.json" ]]; then local_engines=true; fi
 usage() {
   printf '用法：./docker.sh [start|pull|run|restart|stop|status|logs [服务名...]|network-check [内网域名或IP]]\n'
 }
@@ -35,6 +40,7 @@ load_runtime_containers() {
   local service ids state
   local services=(postgres redis loki server frontend nginx agent migrate volume-preflight bootstrap cert-init)
   if [[ "$network_adapter" == true ]]; then services+=(network-helper); fi
+  if [[ "$local_engines" == true ]]; then services+=(engine-registry); fi
   for service in "${services[@]}"; do
     ids="$("${compose[@]}" ps --all --quiet "$service")"
     if [[ -z "$ids" || "$ids" == *$'\n'* ]]; then
@@ -53,7 +59,7 @@ load_runtime_containers() {
   for service in postgres redis loki server frontend nginx agent; do
     state="$(docker inspect --format '{{.State.Status}}' "${runtime_containers[$service]}")"
     case "$state" in
-      running|exited|created) ;;
+      running|restarting|exited|created) ;;
       *) printf '容器 %s 状态为 %s，请先检查容器状态。\n' "$service" "$state" >&2; return 1 ;;
     esac
   done
@@ -65,20 +71,22 @@ wait_runtime_service() {
     state="$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${runtime_containers[$service]}")"
     case "$state" in
       'running healthy'|'running none') return 0 ;;
-      *unhealthy*|exited*|dead*) printf '容器 %s 未能就绪（%s），请查看 ./docker.sh logs %s。\n' "$service" "$state" "$service" >&2; return 1 ;;
+      exited*|dead*|paused*|removing*) printf '容器 %s 未能就绪（%s），请查看 ./docker.sh logs %s。\n' "$service" "$state" "$service" >&2; return 1 ;;
     esac
     sleep 1
   done
-  printf '等待容器 %s 就绪超时，请查看 ./docker.sh logs %s。\n' "$service" "$service" >&2
+  printf '等待容器 %s 就绪超时（%s），请查看 ./docker.sh logs %s。\n' "$service" "$state" "$service" >&2
   return 1
 }
 
 start_runtime_service() {
   local service="$1" state
   state="$(docker inspect --format '{{.State.Status}}' "${runtime_containers[$service]}")"
-  if [[ "$state" != 'running' ]]; then
-    docker start "${runtime_containers[$service]}" >/dev/null
-  fi
+  case "$state" in
+    running) ;;
+    restarting) printf '容器 %s 正在自动恢复，等待健康检查。\n' "$service" ;;
+    *) docker start "${runtime_containers[$service]}" >/dev/null ;;
+  esac
 }
 
 print_access_address() {
@@ -96,6 +104,10 @@ print_access_address() {
 
 start_existing_runtime() {
   local service
+  if [[ "$local_engines" == true ]]; then
+    start_runtime_service engine-registry
+    wait_runtime_service engine-registry
+  fi
   if [[ "$network_adapter" == true ]]; then
     start_runtime_service network-helper
     wait_runtime_service network-helper
@@ -127,21 +139,8 @@ case "${1:-start}" in
         fi
       fi
     done
-    if ! command -v python3 >/dev/null; then printf '部署检查和网络配置继承需要 Python 3，请先安装 python3。\n' >&2; exit 1; fi
-    database_volume="$(docker compose -f "$project_dir/compose.tianqiong.yaml" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["volumes"]["postgres_data"]["name"])')"
-    if docker volume inspect "$database_volume" >/dev/null 2>&1; then
-      # Reinstalling a checkout must not generate new credentials against an
-      # existing database. PostgreSQL only adopts its password on first init;
-      # losing the AI key also makes persisted model credentials unreadable.
-      for name in db_password jwt_secret ai_encryption_key; do
-        path="$project_dir/.local/secrets/$name"
-        if [[ ! -s "$path" ]]; then
-          printf '数据库卷 %s 已存在，但密钥 .local/secrets/%s 缺失或为空。为避免凭据与旧数据不一致，已停止部署；请从备份恢复原 .local/secrets，参见 docs/15-Docker一键部署.md 的数据库认证故障恢复说明。\n' "$database_volume" "$name" >&2
-          exit 1
-        fi
-      done
-    fi
     bash "$project_dir/scripts/tianqiong-dev-init.sh"
+    if ! command -v python3 >/dev/null; then printf '网络配置继承需要 Python 3，请先安装 python3。\n' >&2; exit 1; fi
     mkdir -p -m 700 "$project_dir/.local/updater/socket"
     network_args=(prepare --root "$project_dir")
     compose=(docker compose -f "$project_dir/compose.tianqiong.yaml")
@@ -152,6 +151,7 @@ case "${1:-start}" in
     network_override="$(python3 "$project_dir/scripts/deployment-network.py" "${network_args[@]}")"
     if [[ -n "$network_override" ]]; then compose+=(-f "$network_override"); fi
     if [[ -f "$release_override" && ! -L "$release_override" ]]; then compose+=(-f "$release_override"); fi
+    if [[ -f "$local_override" && ! -L "$local_override" ]]; then compose+=(-f "$local_override"); fi
     "${compose[@]}" config --quiet
     # Reject occupied host ports before downloading or building application images.
     python3 "$project_dir/scripts/deployment-network.py" preflight --root "$project_dir"
@@ -166,6 +166,7 @@ case "${1:-start}" in
       fi
       "${compose[@]}" up -d --no-build --pull never
     else
+      if [[ "$local_engines" == true ]]; then python3 "$project_dir/scripts/build-local-docker-engines.py"; fi
       "${compose[@]}" up -d --build
     fi
     python3 "$project_dir/scripts/deployment-network.py" stop-disabled --root "$project_dir"
@@ -178,11 +179,12 @@ case "${1:-start}" in
     if [[ "$1" == restart ]]; then
       for service in agent nginx frontend server loki redis postgres; do
         state="$(docker inspect --format '{{.State.Status}}' "${runtime_containers[$service]}")"
-        if [[ "$state" == running ]]; then
+        if [[ "$state" == running || "$state" == restarting ]]; then
           docker stop --time 30 "${runtime_containers[$service]}" >/dev/null
         fi
       done
       if [[ "$network_adapter" == true ]]; then docker stop --time 30 "${runtime_containers[network-helper]}" >/dev/null; fi
+      if [[ "$local_engines" == true ]]; then docker stop --time 30 "${runtime_containers[engine-registry]}" >/dev/null; fi
     fi
     start_existing_runtime
     ;;

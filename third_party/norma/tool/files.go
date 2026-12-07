@@ -77,7 +77,7 @@ func runRead(_ context.Context, input json.RawMessage, tc *ToolContext) (Result,
 	var b strings.Builder
 	for i := start; i < end; i++ {
 		line := lines[i]
-		if len(line) > maxLineLen {
+		if len(line) > maxLineLen && (tc == nil || !tc.DeferCapture) {
 			line = line[:maxLineLen] + "… [line truncated]"
 		}
 		fmt.Fprintf(&b, "%6d\t%s\n", i+1, line)
@@ -101,6 +101,9 @@ const readOutputBonus = 1000
 // there is no need to spill a copy: the model just pages on with Read(offset=…).
 // start is the 0-based line the output began at.
 func readCapture(tc *ToolContext, s string, start int) string {
+	if tc != nil && tc.DeferCapture {
+		return s
+	}
 	max := maxOut(tc) + readOutputBonus
 	if len(s) <= max {
 		return s

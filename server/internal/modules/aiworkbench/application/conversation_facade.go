@@ -31,7 +31,6 @@ type ToolResolver func(int) []tool.CoreTool
 type manualChatTimingKey struct{}
 
 type ConversationFacade struct {
-	deleteData            func(context.Context, int, string) (bool, error)
 	chatBudget            airuntime.ModelRunBudgetResolver
 	governor              *airuntime.ExecutionGovernor
 	localTools            bool
@@ -56,6 +55,7 @@ type ConversationFacade struct {
 	instanceID            string
 	rootCtx               context.Context
 	cancelRun             sync.Map
+	storageUsers          map[string]int
 	workers               sync.WaitGroup
 	lifecycleMu           sync.Mutex
 	closing               bool
@@ -64,9 +64,6 @@ type ConversationFacade struct {
 }
 
 func (f *ConversationFacade) SetExecutionGovernor(g *airuntime.ExecutionGovernor) { f.governor = g }
-func (f *ConversationFacade) SetDataDeletion(deleteData func(context.Context, int, string) (bool, error)) {
-	f.deleteData = deleteData
-}
 func (f *ConversationFacade) SetChatBudgetResolver(resolve airuntime.ModelRunBudgetResolver) {
 	f.chatBudget = resolve
 }
@@ -154,6 +151,10 @@ func (f *ConversationFacade) CreateWithAgent(ctx context.Context, userID int, ti
 	agentKey = strings.TrimSpace(agentKey)
 	if agentKey == "" {
 		agentKey = "assistant"
+	}
+	// Source-bound Agents must enter through the workbench task transport.
+	if agentKey == airuntime.CodeAuditAgentKey || agentKey == airuntime.IntranetAgentKey || agentKey == airuntime.FirmwareAgentKey {
+		return nil, ErrInvalidInput
 	}
 	if userID <= 0 || utf8.RuneCountInString(title) > 200 || len(agentKey) > 64 {
 		return nil, ErrInvalidInput
@@ -361,6 +362,10 @@ func (f *ConversationFacade) send(ctx context.Context, userID int, conversationI
 		return "", ErrModelNotConfigured
 	}
 	f.cancelRun.Store(runID, cancel)
+	if f.storageUsers == nil {
+		f.storageUsers = map[string]int{}
+	}
+	f.storageUsers[conversationID]++
 	f.workers.Add(1)
 	f.lifecycleMu.Unlock()
 	background := ""
@@ -416,6 +421,16 @@ func (f *ConversationFacade) execute(ctx context.Context, cancel context.CancelF
 	}
 	defer f.workers.Done()
 	defer f.cancelRun.Delete(runID)
+	defer func() {
+		f.lifecycleMu.Lock()
+		defer f.lifecycleMu.Unlock()
+		if f.storageUsers[conversationID] > 0 {
+			f.storageUsers[conversationID]--
+		}
+		if f.storageUsers[conversationID] == 0 {
+			delete(f.storageUsers, conversationID)
+		}
+	}()
 	defer cancel()
 	heartbeatDone := make(chan struct{})
 	go func() {
@@ -622,4 +637,10 @@ func (f *ConversationFacade) ToolExecution(ctx context.Context, userID int, id i
 		return nil, ErrConversationNotFound
 	}
 	return &items[0], nil
+}
+
+func (f *ConversationFacade) ConversationStorageInUse(id string) bool {
+	f.lifecycleMu.Lock()
+	defer f.lifecycleMu.Unlock()
+	return f.storageUsers[id] > 0
 }

@@ -27,9 +27,11 @@ type ToolContext struct {
 	// something to it, or to recognise it later — read it here.
 	ToolUseID      string
 	MaxOutputChars int
-	// OutputDir, when set, makes oversized tool output spill to a file there
-	// (full content preserved) instead of being discarded by truncation; the
-	// tool returns a head + a pointer to the file. Empty disables spilling.
+	// DeferCapture lets the harness allocate a shared result budget after the
+	// current model response is complete. Producers must not truncate early.
+	DeferCapture bool
+	// OutputDir stores complete result snapshots for context-aware pagination.
+	// Legacy Capture callers use it for spill files. Empty disables persistence.
 	OutputDir string
 	// Emit reports progress; may be nil. Safe to call from the tool goroutine.
 	Emit func(ProgressInfo)
@@ -55,6 +57,10 @@ func (tc *ToolContext) progress(msg string) {
 type Result struct {
 	Content []llm.ContentBlock
 	IsError bool
+	// OutputPage is resolved by the harness after assigning this call its share
+	// of the remaining context. Local workers may also return a snapshot
+	// reference so large command outputs need not cross the JSON transport.
+	OutputPage *OutputPageRequest `json:"output_page,omitempty"`
 	// Extra holds additional messages the tool injects into the conversation
 	// right after its tool_result (e.g. the Skill tool emits the invoked skill's
 	// instructions as an independent user message rather than burying them in the

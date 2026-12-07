@@ -34,6 +34,18 @@ class DeploymentNetworkTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_preflight_reads_callback_listener_from_dotenv(self):
+        (self.root / '.env').write_text('PUBLIC_PORT=3443\nOAST_HTTP_LISTEN=0.0.0.0:8898\n')
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(network, 'docker', return_value=''), \
+             mock.patch.object(network.socket, 'socket') as socket_factory:
+            network.preflight(self.root)
+            bindings = socket_factory.return_value.__enter__.return_value.bind.call_args_list
+            ports = [call.args[0][1] for call in bindings]
+            self.assertIn(8898, ports)
+            self.assertNotIn(8899, ports)
+            self.assertIn(3443, ports)
+
     def prepare(self, **kwargs):
         with mock.patch.object(network, 'docker', return_value=json.dumps(self.projection)), \
              mock.patch.object(network, 'docker_socket', return_value=Path('/var/run/docker.sock')), \
@@ -68,6 +80,8 @@ class DeploymentNetworkTests(unittest.TestCase):
         self.assertEqual(overlay['services']['server']['dns_search'], ['corp.example'])
         self.assertEqual(overlay['services']['agent']['environment']['DOCKER_HOST'], 'unix:///run/skyshield-network/docker.sock')
         self.assertEqual(overlay['services']['network-helper']['image'], 'solder110/skyshield-bootstrap:fixture')
+        self.assertEqual(overlay['services']['network-helper']['logging'],
+                         {'driver': 'json-file', 'options': {'max-size': '10m', 'max-file': '3'}})
         self.assertEqual(overlay['services']['network-helper']['network_mode'], 'host')
         self.assertEqual((self.root / '.local/network/resolvers.txt').read_text(), '172.30.240.1\n')
         self.assertNotIn('8.8.8.8', path.read_text())

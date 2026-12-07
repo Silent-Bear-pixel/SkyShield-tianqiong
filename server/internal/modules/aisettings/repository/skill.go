@@ -169,13 +169,10 @@ VALUES(?,?,?,?,?,TRUE,?,?)`, id, assetapp.DefaultTenantID, entry.Name, descripti
 	if err := s.upgradeInfoGatherRiskContract(ctx); err != nil {
 		return err
 	}
-	if err := s.upgradeInfoGatherEvidenceScripts(ctx); err != nil {
+	if err := s.upgradeInfoGatherWordlists(ctx); err != nil {
 		return err
 	}
-	if err := s.upgradeInfoGatherSourceReliabilityScripts(ctx); err != nil {
-		return err
-	}
-	return s.upgradeInfoGatherPortResumeScripts(ctx)
+	return s.upgradeInfoGatherEvidenceScripts(ctx)
 }
 
 func readSkills(tx *gorm.DB, id string) ([]settingsapp.SkillRecord, error) {

@@ -108,7 +108,7 @@ func (r *ChatRunner) Run(ctx context.Context, run ChatRun, emit func(Activity)) 
 	started := time.Now()
 	if run.MaxDuration > 0 {
 		var stop context.CancelFunc
-		ctx, stop = context.WithTimeout(ctx, run.MaxDuration+30*time.Second)
+		ctx, stop = withAgentRunDeadline(ctx, started.Add(run.MaxDuration))
 		defer stop()
 	}
 	key := fmt.Sprintf("%s/%d/%s", run.TenantID, run.UserID, run.SessionID)
@@ -228,15 +228,15 @@ func (r *ChatRunner) Run(ctx context.Context, run ChatRun, emit func(Activity)) 
 		prompt += "\n\n【管理员补充要求】\n" + run.AdditionalPrompt
 	}
 	prompt += independentChatGuidance(tools)
+	prompt += agent.CredentialEvidenceInstructions
 	chat.SetSystemPrompt(prompt)
 	chat.SetNonStreaming(func() bool { return run.NonStreaming || modelOptions.NonStreaming })
 	chat.SetMaxTokens(func() int { return modelOptions.MaxTokens })
 	chat.SetNoaEnabled(func() bool { return modelOptions.NoaCompaction })
 	if run.MaxDuration > 0 {
-		run.MaxDuration -= time.Since(started)
-		if run.MaxDuration <= 0 {
-			return "", context.DeadlineExceeded
-		}
+		// Preserve settlement even when preparation used the exploration budget.
+		// Zero would disable the harness's timeout instead of ending exploration.
+		run.MaxDuration = max(run.MaxDuration-time.Since(started), time.Nanosecond)
 	}
 	return chat.Chat(ctx, run.AgentKey, run.SessionID, run.Message, run.MaxTurns, run.MaxDuration, false, func(event db.Activity) {
 		if emit != nil {

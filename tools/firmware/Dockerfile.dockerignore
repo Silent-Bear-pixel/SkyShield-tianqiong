@@ -1,0 +1,14 @@
+*
+!tools/
+!tools/firmware/
+!tools/firmware/worker.py
+!tools/firmware/triage.py
+!tools/firmware/reverse_result.py
+!tools/firmware/firmware_formats.py
+!tools/firmware/program_image.py
+!tools/firmware/ghidra_backend.py
+!tools/firmware/ghidra_profiles.py
+!tools/firmware/ghidra/
+!tools/firmware/ghidra/FirmwareQuery.java
+!tools/firmware/ghidra/FirmwareLoadModel.java
+!tools/firmware/static.yar

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 from recon_common import tool_info
+from recon_wordlists import dictionary_path
 
 
 def main():
@@ -17,7 +18,11 @@ def main():
     else:
         for name, r in result.items():
             print(f"{name:15} {'OK' if r['usable'] else 'UNAVAILABLE':12} {r['path'] or '-'} {r.get('reason') or r.get('version')}")
-        print('SecLists:', 'found' if Path('/usr/share/seclists').is_dir() else 'not installed (optional)')
+        for purpose in ('subdomain', 'resolver', 'directory'):
+            try:
+                print(purpose + ' dictionary:', dictionary_path(purpose))
+            except (OSError, ValueError, KeyError) as exc:
+                print(purpose + ' dictionary: UNAVAILABLE:', exc)
         for key in ('PDCP_API_KEY', 'GITHUB_TOKEN', 'COS_APP_ID'):
             print(key + ': ' + ('set' if os.getenv(key) else 'not set'))
     return 1 if a.require and any(not r['usable'] for r in result.values()) else 0

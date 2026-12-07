@@ -52,19 +52,6 @@ func renderView(msgs []llm.Message) string {
 	return b.String()
 }
 
-// Retry/nudge scheduling is intentionally renewed on a new run. Compare the
-// actual context and stable refs, excluding the ephemeral compression prompt.
-func renderSavedView(msgs []llm.Message) string {
-	var saved []llm.Message
-	nudge := findNudge(msgs)
-	for _, m := range msgs {
-		if nudge == "" || m.Text() != nudge {
-			saved = append(saved, m)
-		}
-	}
-	return renderView(saved)
-}
-
 // The everyday resume: the process restarts, a new Session is built over the
 // same archive directory, and the conversation continues. The model must see
 // exactly what it saw before — different refs would invalidate every id it is
@@ -72,7 +59,7 @@ func renderSavedView(msgs []llm.Message) string {
 func TestResumeFromDiskReproducesTheSameView(t *testing.T) {
 	dir := t.TempDir()
 	sess, history := buildWorkingSession(t, dir, 45)
-	want := renderSavedView(sess.View(history))
+	want := renderView(sess.View(history))
 	wantBlocks := len(noa.ActiveBlocks(sess.State()))
 
 	opts := baseOptions()
@@ -86,7 +73,7 @@ func TestResumeFromDiskReproducesTheSameView(t *testing.T) {
 	if got := len(noa.ActiveBlocks(resumed.State())); got != wantBlocks {
 		t.Fatalf("resumed with %d active blocks, want %d", got, wantBlocks)
 	}
-	if got := renderSavedView(resumed.View(history)); got != want {
+	if got := renderView(resumed.View(history)); got != want {
 		t.Fatalf("the resumed view differs from the original.\nwant %d bytes\ngot  %d bytes\n"+
 			"first divergence at byte %d", len(want), len(got), firstDiff(want, got))
 	}
@@ -99,7 +86,7 @@ func TestResumeFromDiskReproducesTheSameView(t *testing.T) {
 func TestRebuildAfterStateLossReproducesTheSameView(t *testing.T) {
 	dir := t.TempDir()
 	sess, history := buildWorkingSession(t, dir, 45)
-	want := renderSavedView(sess.View(history))
+	want := renderView(sess.View(history))
 	wantBlocks := noa.ActiveBlocks(sess.State())
 
 	// Lose the state file the way an import or a botched copy would.
@@ -143,7 +130,7 @@ func TestRebuildAfterStateLossReproducesTheSameView(t *testing.T) {
 			t.Fatalf("block %d came back at tier %d, was tier %d", i, gotBlocks[i].Tier, wantBlocks[i].Tier)
 		}
 	}
-	if got := renderSavedView(rebuilt.View(history)); got != want {
+	if got := renderView(rebuilt.View(history)); got != want {
 		t.Fatalf("the rebuilt view differs from the original at byte %d", firstDiff(want, got))
 	}
 }
@@ -278,9 +265,7 @@ func TestTier1ArchivesContainTheOriginalText(t *testing.T) {
 	}
 
 	checked := 0
-	// Tier consolidation may have absorbed every tier-1 block; its original
-	// archive still has to remain complete and readable.
-	for _, b := range sess.State().Blocks {
+	for _, b := range noa.ActiveBlocks(sess.State()) {
 		if b.Tier != 1 {
 			continue
 		}
@@ -314,11 +299,11 @@ func TestTier1ArchivesContainTheOriginalText(t *testing.T) {
 // If a link is broken, a summary points at a file that points nowhere, and the
 // content is unreachable even though it is still on disk.
 func TestArchiveChainReachesRawContentFromEveryTier(t *testing.T) {
-	// 128K: the smallest window where consolidation actually fires, so the chain
-	// has more than one link to walk. See TestTierTwoIsUnreachableOnSmallWindows.
+	// Run until summaries accumulate enough to warrant consolidation, so the
+	// archive chain has more than one link to walk.
 	sess := simSession(t, 128_000)
 	a := newSimAgent(t, sess, 1)
-	for range 182 {
+	for range 400 {
 		a.work(4000)
 		a.observe()
 	}
@@ -333,7 +318,7 @@ func TestArchiveChainReachesRawContentFromEveryTier(t *testing.T) {
 		highest = max(highest, int(b.Tier))
 	}
 	if highest < 2 {
-		t.Skip("no block reached tier 2; the chain is not exercised")
+		t.Fatal("no block reached tier 2; the chain is not exercised")
 	}
 
 	var walk func(b noa.CompressionBlock, depth int) bool
@@ -373,7 +358,9 @@ func TestArchiveChainReachesRawContentFromEveryTier(t *testing.T) {
 
 	for _, b := range noa.ActiveBlocks(st) {
 		if int(b.Tier) == highest {
-			walk(b, 0)
+			if !walk(b, 0) {
+				t.Fatalf("archive chain from %s does not reach raw content", b.BlockID)
+			}
 		}
 	}
 }

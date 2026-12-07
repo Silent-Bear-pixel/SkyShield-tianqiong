@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"fmt"
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	"io"
 	"net"
 	"net/http"
@@ -72,7 +73,7 @@ func (h *Helper) dialHost(ctx context.Context, network, address string) (net.Con
 
 func (h *Helper) proxyHandler() http.Handler {
 	upstream := h.upstreamProxy()
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := httpclient.CloneDefaultTransport()
 	transport.DialContext = h.dialHost
 	transport.Proxy = func(r *http.Request) (*url.URL, error) { return upstream(r.URL) }
 	forward := &httputil.ReverseProxy{Transport: transport, FlushInterval: -1, Rewrite: func(p *httputil.ProxyRequest) {

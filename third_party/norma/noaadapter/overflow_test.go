@@ -2,7 +2,10 @@ package noaadapter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/norma/llm"
@@ -81,8 +84,8 @@ func TestIsOverflowRecognisesProviderPhrasings(t *testing.T) {
 	}
 }
 
-// Detecting overflow must also learn the reported window; otherwise Reactive
-// would rebuild to the configured capacity that the provider just rejected.
+// IsOverflow is the only harness callback that receives the actual error.
+// Its learned limit must be available when Reactive subsequently rebuilds.
 func TestOverflowLearningIsWiredIn(t *testing.T) {
 	c := &Compactor{sess: simSession(t, 200000)}
 
@@ -94,8 +97,12 @@ func TestOverflowLearningIsWiredIn(t *testing.T) {
 
 	// The loop's actual sequence: detect, then recover.
 	c.IsOverflow(err)
-	c.overflow.arm(c.sess.Config().ModelContextLimit)
+	c.Reactive(t.Context(), nil)
+
 	floor := c.overflow.armedFloor()
+	if floor == 0 {
+		t.Fatal("the recovery ceiling was not armed")
+	}
 	want := int(float64(128000) * 0.95)
 	if floor != want {
 		t.Fatalf("the armed floor is %d (95%% of the CONFIGURED %d), not %d (95%% of the %d "+
@@ -109,18 +116,78 @@ func TestOverflowLearningIsWiredIn(t *testing.T) {
 // The parser itself, over the phrasings it claims to cover.
 func TestParseOverflowWindowCoversItsPatterns(t *testing.T) {
 	cases := map[string]int{
-		"context length exceeds configured model window (32000 tokens); compact before retry": 32000,
-		"This model's maximum context length is 200000 tokens":                                200000,
-		"context window of 131072 exceeded":                                                   131072,
-		"max_tokens must be less than 8192":                                                   8192,
-		"requests are limited to 32000 tokens":                                                32000,
-		"rate limit exceeded":                                                                 0,
-		"maximum context length is zero":                                                      0,
+		"This model's maximum context length is 200000 tokens": 200000,
+		"context window of 131072 exceeded":                    131072,
+		// An output-token cap is not a context-window limit.
+		"max_tokens must be less than 8192":                  0,
+		"maximum context length is 128,000 tokens":           128000,
+		"prompt is too long: 215000 tokens > 128000 maximum": 128000,
+		"requests are limited to 32000 tokens":               32000,
+		"rate limit exceeded":                                0,
+		"maximum context length is zero":                     0,
 	}
 	for msg, want := range cases {
 		if got := ParseOverflowWindow(msg); got != want {
 			t.Errorf("ParseOverflowWindow(%q) = %d, want %d", msg, got, want)
 		}
+	}
+}
+
+func TestOverflowRecoveryShrinksToLearnedWindowWithoutRewritingHistory(t *testing.T) {
+	for _, failure := range []string{
+		"maximum context length is 128000 tokens; requested 160000",
+		"prompt is too long: 160000 tokens > 128000 maximum",
+	} {
+		c := &Compactor{sess: simSession(t, 200000)}
+		messages := []llm.Message{userText("retain the original task")}
+		for i := range 16 {
+			id := fmt.Sprintf("call-%d", i)
+			messages = append(messages, assistantWith(toolUse(id, "Read", `{}`)), toolResult(id, strings.Repeat("data", 10000)))
+		}
+		original, _ := json.Marshal(messages)
+		before := estimateMessages(c.View(t.Context(), messages))
+		if before <= 128000 {
+			t.Fatalf("fixture does not exceed real limit: %d", before)
+		}
+		if !c.IsOverflow(errors.New(failure)) {
+			t.Fatal("overflow not recognized")
+		}
+		if _, ok := c.Reactive(t.Context(), messages); !ok {
+			t.Fatal("recoverable oversized history was rejected")
+		}
+		after := estimateMessages(c.View(t.Context(), messages))
+		if after >= before || after > 121600 || c.overflow.armedFloor() != 121600 {
+			t.Fatalf("recovery before=%d after=%d ceiling=%d", before, after, c.overflow.armedFloor())
+		}
+		unchanged, _ := json.Marshal(messages)
+		if string(original) != string(unchanged) {
+			t.Fatal("recovery rewrote original history")
+		}
+	}
+}
+
+func TestOverflowLearningNeverExpandsCeilingOrLearnsOutputCap(t *testing.T) {
+	c := &Compactor{sess: simSession(t, 200000)}
+	for _, msg := range []string{"max_tokens must be less than 8192", "rate limited to 32000 tokens"} {
+		if c.IsOverflow(errors.New(msg)) {
+			t.Fatalf("unrelated error recognized: %s", msg)
+		}
+	}
+	c.overflow.arm(200000)
+	if c.overflow.armedFloor() != 190000 {
+		t.Fatal("unrelated error changed ceiling")
+	}
+	c.IsOverflow(errors.New("maximum context length is 128000 tokens"))
+	c.IsOverflow(errors.New("maximum context length is 256000 tokens"))
+	c.overflow.arm(200000)
+	if c.overflow.armedFloor() != 121600 {
+		t.Fatal("later error expanded learned ceiling")
+	}
+	var larger overflowState
+	larger.learn(256000)
+	larger.arm(200000)
+	if larger.armedFloor() != 190000 {
+		t.Fatal("provider limit expanded configured ceiling")
 	}
 }
 

@@ -22,30 +22,40 @@ var spillSeq atomic.Int64
 
 // Capture bounds a tool's textual output for the model. When the output exceeds
 // the limit (ToolContext.MaxOutputChars, default 30000) and the host configured
-// an OutputDir, the FULL output is written to a file there and a tight head + a
-// pointer to that file is returned — so the model can read slices on demand
-// (grep/sed) instead of losing the overflow. Without an OutputDir it falls back
-// to a head+tail truncation (the overflow is discarded). Tools that produce
+// an OutputDir, the FULL output is written to a file there. Large JSON returns a
+// bounded, valid preview retaining lifecycle metadata; plain text retains both
+// head and tail so final scan status/errors survive. A file pointer allows the
+// model to read the complete evidence on demand. Without an OutputDir the
+// omitted data is discarded. Tools that produce
 // potentially large output should return Capture(tc, output) rather than the raw
 // string.
 func Capture(tc *ToolContext, s string) string {
+	if tc != nil && tc.DeferCapture {
+		return s
+	}
 	max := maxOut(tc)
 	if len(s) <= max {
 		return s
 	}
+	ref := ""
 	if tc != nil && tc.OutputDir != "" {
 		if path, err := spillOutput(tc.OutputDir, s); err == nil {
-			ref := path
+			ref = path
 			if tc.WorkingDir != "" {
 				if rel, e := filepath.Rel(tc.WorkingDir, path); e == nil && !strings.HasPrefix(rel, "..") {
 					ref = rel
 				}
 			}
-			lines := strings.Count(s, "\n") + 1
-			return s[:max] + fmt.Sprintf(
-				"\n\n... <persisted-output>[Output too large: full %d bytes / %d lines.Full output saved to  %s </persisted-output>",
-				len(s), lines, ref)
 		}
+	}
+	if preview, ok := structuredPreview(s, max, ref); ok {
+		return preview
+	}
+	if ref != "" {
+		lines := strings.Count(s, "\n") + 1
+		return outputHead(s, max/2) + fmt.Sprintf(
+			"\n\n... <persisted-output>[Output too large: full %d bytes / %d lines. Preview keeps head and tail; full output saved to %s </persisted-output>\n\n",
+			len(s), lines, ref) + outputTail(s, max/2)
 	}
 	return truncate(s, max)
 }
@@ -58,7 +68,7 @@ func Capture(tc *ToolContext, s string) string {
 // the guard fails to re-cap already-large output; it never corrupts. The markers
 // are distinctive enough that this is vanishingly rare.
 func alreadyCaptured(s string) bool {
-	return strings.Contains(s, "<persisted-output>") || strings.Contains(s, "characters truncated]")
+	return strings.Contains(s, "<persisted-output>") || strings.Contains(s, "characters truncated]") || isStructuredPreview(s)
 }
 
 // CaptureOnce is Capture with an idempotency guard: output a tool already ran
@@ -100,5 +110,5 @@ func truncate(s string, max int) string {
 		return s
 	}
 	half := max / 2
-	return s[:half] + fmt.Sprintf("\n\n... [%d characters truncated] ...\n\n", len(s)-max) + s[len(s)-half:]
+	return outputHead(s, half) + fmt.Sprintf("\n\n... [%d characters truncated] ...\n\n", len(s)-max) + outputTail(s, half)
 }

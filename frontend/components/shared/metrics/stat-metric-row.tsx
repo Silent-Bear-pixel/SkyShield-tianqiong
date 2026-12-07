@@ -16,7 +16,7 @@ export type StatMetricRowItem = {
   key: string
   title: string
   value: string | number
-  footer: string
+  footer?: string
   tone: StatMetricTone
   icon?: React.ReactNode
   loading?: boolean
@@ -85,7 +85,7 @@ const StatMetric = memo(function StatMetric({
             )}
             <span className={cn(textRole.sectionTitle, tone.label)}>{title}</span>
           </div>
-          <div className={cn("mt-2 truncate", textRole.bodySubtle, tone.footer)}>{footer}</div>
+          {footer && <div className={cn("mt-2 truncate", textRole.bodySubtle, tone.footer)}>{footer}</div>}
         </div>
       </div>
     )
@@ -106,10 +106,10 @@ const StatMetric = memo(function StatMetric({
           </span>
         )}
       </div>
-      <div className={cn("mt-2 flex min-w-0 items-center gap-1.5", textRole.helperText, tone.footer)}>
+      {footer && <div className={cn("mt-2 flex min-w-0 items-center gap-1.5", textRole.helperText, tone.footer)}>
         <span className={cn("size-1.5 rounded-full", tone.dot)} aria-hidden="true" />
         <span className="truncate">{footer}</span>
-      </div>
+      </div>}
     </div>
   )
 })

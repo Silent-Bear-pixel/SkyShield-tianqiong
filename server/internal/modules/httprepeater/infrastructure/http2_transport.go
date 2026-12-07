@@ -116,7 +116,7 @@ func (t *RawTransport) sendHTTP2(ctx context.Context, p app.Prepared, conn net.C
 		return finish("response_limit")
 	}
 	if readErr != nil {
-		return failure(readErr, "read_failed")
+		return failure(readErr, "incomplete_response")
 	}
 	if ctx.Err() != nil {
 		return finish(networkError(ctx, "canceled"))

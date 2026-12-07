@@ -151,6 +151,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 			}
 		}
 	}
+	sys += CredentialEvidenceInstructions
 	system, boundary := deferredSystem(sys, deferred)
 	userMsg := "任务目标：\n" + goalText
 	if d := strings.TrimSpace(desc); d != "" {

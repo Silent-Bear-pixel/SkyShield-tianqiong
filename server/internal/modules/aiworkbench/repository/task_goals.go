@@ -23,6 +23,7 @@ func (s *TaskStore) ListTaskGoals(ctx context.Context, user int, taskID int64) (
 }
 
 type humanGoalScope struct {
+	WorkbenchKind string
 	ExplorationID int64
 	Status        string
 	Queued        bool
@@ -38,7 +39,7 @@ func lockHumanGoalScope(tx *gorm.DB, user int, taskID int64) (humanGoalScope, er
 	if err := scheduleWriteRole(tx, user); err != nil {
 		return scope, err
 	}
-	err := tx.Raw(`SELECT exploration_id,status,queued,lease_until,deadline_at FROM ai_task WHERE tenant_id=? AND owner_user_id=? AND id=? AND deleted_at IS NULL AND (original_target_id IS NULL OR EXISTS(SELECT 1 FROM target WHERE id=ai_task.target_id AND deleted_at IS NULL)) FOR UPDATE`, assets.DefaultTenantID, user, taskID).Row().Scan(&scope.ExplorationID, &scope.Status, &scope.Queued, &scope.LeaseUntil, &scope.DeadlineAt)
+	err := tx.Raw(`SELECT exploration_id,status,queued,lease_until,deadline_at,workbench_kind FROM ai_task WHERE tenant_id=? AND owner_user_id=? AND id=? AND deleted_at IS NULL AND (original_target_id IS NULL OR EXISTS(SELECT 1 FROM target WHERE id=ai_task.target_id AND deleted_at IS NULL)) FOR UPDATE`, assets.DefaultTenantID, user, taskID).Row().Scan(&scope.ExplorationID, &scope.Status, &scope.Queued, &scope.LeaseUntil, &scope.DeadlineAt, &scope.WorkbenchKind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return scope, aiapp.ErrTaskNotFound
 	}
@@ -59,6 +60,11 @@ func insertHumanGoalEvent(tx *gorm.DB, user int, taskID int64, kind string, payl
 	return tx.Exec(`INSERT INTO ai_task_human_event(tenant_id,owner_user_id,task_id,kind,payload) VALUES(?,?,?,?,?::jsonb)`, assets.DefaultTenantID, user, taskID, kind, string(raw)).Error
 }
 func reviveForHumanGoal(tx *gorm.DB, user int, taskID int64, scope humanGoalScope) error {
+	// Specialized workbenches stage intents during conversation. Only explicit
+	// task control starts/resumes their automatic execution.
+	if scope.WorkbenchKind != "" && scope.WorkbenchKind != "asm" {
+		return nil
+	}
 	if scope.Queued || scope.Status == "running" && scope.LeaseUntil != nil && scope.LeaseUntil.After(time.Now()) {
 		return nil
 	}

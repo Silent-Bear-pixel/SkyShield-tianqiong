@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	"io"
 	"net/http"
 	"net/url"
@@ -32,11 +33,7 @@ const protocolVersion = "2025-06-18"
 const legacySSEProtocolVersion = "2024-11-05"
 
 func insecureHTTPTransport() http.RoundTripper {
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok || base == nil {
-		return http.DefaultTransport
-	}
-	transport := base.Clone()
+	transport := httpclient.CloneDefaultTransport()
 	tlsConfig := transport.TLSClientConfig
 	if tlsConfig == nil {
 		tlsConfig = &tls.Config{}
@@ -45,7 +42,7 @@ func insecureHTTPTransport() http.RoundTripper {
 	}
 	tlsConfig.InsecureSkipVerify = true // #nosec G402 -- explicitly configured per MCP server.
 	transport.TLSClientConfig = tlsConfig
-	return transport
+	return httpclient.WithBrowserHeaders(transport)
 }
 
 // ToolName mirrors mcp.ToolName so remote tools share the mcp__server__tool scheme.

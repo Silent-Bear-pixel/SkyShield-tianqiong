@@ -1,0 +1,32 @@
+@page {
+  size: A4;
+  margin: 18mm 16mm 20mm;
+  @bottom-right { content: counter(page) " / " counter(pages); font-size: 9pt; color: #64748b; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: #172b4d; background: white; font: 10.5pt/1.7 "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+main { width: 100%; }
+h1 { margin: 0 0 8mm; padding-bottom: 5mm; border-bottom: 3px solid #2563eb; color: #0f2544; font-size: 23pt; line-height: 1.4; overflow-wrap: anywhere; }
+h2 { margin: 8mm 0 4mm; padding-bottom: 2mm; border-bottom: 1px solid #cbd5e1; color: #173b69; font-size: 16pt; }
+h3 { margin: 6mm 0 3mm; font-size: 12pt; color: #1d4f86; }
+h4 { margin: 4mm 0 2mm; font-size: 10.5pt; color: #263e59; }
+h1, h2, h3, h4 { break-after: avoid; }
+p { margin: 2.5mm 0; orphans: 3; widows: 3; overflow-wrap: anywhere; }
+ul, ol { padding-left: 6mm; margin: 2.5mm 0 4mm; }
+li { margin: 1mm 0; overflow-wrap: anywhere; }
+blockquote { margin: 4mm 0; padding: 2mm 4mm; border-left: 3px solid #5c87b7; color: #475569; background: #f3f7fc; font-size: 9pt; }
+blockquote p { margin: 1mm 0; }
+table { border-collapse: collapse; width: 100%; margin: 3mm 0 5mm; table-layout: fixed; font-size: 9pt; }
+thead { display: table-header-group; }
+tr { break-inside: avoid; }
+th, td { border: 1px solid #d6dfeb; padding: 2mm 2.5mm; vertical-align: top; text-align: left; overflow-wrap: anywhere; word-break: break-word; }
+th { font-weight: 600; background: #edf3fa; color: #173b69; }
+th:first-child { width: 23%; }
+tbody tr:nth-child(even) { background: #fafbfd; }
+pre { margin: 3mm 0 5mm; padding: 3mm; border: 1px solid #d6dfeb; border-radius: 2mm; background: #f5f7fa; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; font-size: 8.5pt; line-height: 1.6; }
+code { font-family: "Noto Sans Mono CJK SC", "DejaVu Sans Mono", monospace; font-size: .9em; overflow-wrap: anywhere; }
+:not(pre) > code { padding: .3mm .8mm; border-radius: 1mm; background: #f0f3f7; }
+pre code { padding: 0; font-size: inherit; }
+a { color: #1d4f86; text-decoration: none; overflow-wrap: anywhere; }
+img { display: none; }
+hr { margin: 7mm 0; border: 0; border-top: 1px solid #cbd5e1; }

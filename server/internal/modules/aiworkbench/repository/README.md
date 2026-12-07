@@ -1,5 +1,14 @@
 # Conversation storage
 
+Task execution failures pause the task for explicit recovery. The resume
+control also accepts historical failed tasks, retaining their exploration,
+source revision, findings, completed intents, and execution transcripts.
+Each resumed execution receives a new fenced run token. Paused time is stored
+in `ai_task.budget_paused_at`; `StampTaskStart` restores only the remaining
+wall-clock budget and clears the suspension once. Queueing or stamping again
+does not replenish the configured limit. Migration 98 backfills historical
+pauses/failures from their saved completion/update timestamps.
+
 The authenticated exploration endpoint also accepts `view=timeline`. Its overview covers the selected run, while `from` pages the merged call/result cards in durable call order. Only an opened source drawer fetches full activity detail. User checklist items and asset mentions come from the saved user message. A completed Todo item represents the recorded checklist status.
 
 Each section includes a task purpose and its source activity IDs. A successful checklist update with one active item or a public task declaration establishes a boundary. Older runs can present localized topics inferred from several recorded steps. The response labels the source and keeps the chronological ordinals for paging and evidence links. An unsupported purpose is reported as unknown.
@@ -45,3 +54,55 @@ Migration 84 adds optional observation fields for interactive chat. Actual start
   cooperative stop for running reviews. Historical records and read/cancel
   access remain available for audit; automatic Reporter jobs and retests are
   unaffected.
+
+Code audit MainAgent admission also checks workbench_run.chat_deleted_at while
+holding the task row lock. Its conversation entry can be removed independently
+of the audit task and project evidence. Deletion marks an active reply lease as
+stopping; heartbeat and task_run_live reject it. This does not alter ordinary
+conversation deletion or cancel the separately controlled automatic audit task.
+
+MainAgent transcript deduplication suppresses an assistant message only when a
+preceding result in the same execution and segment has identical full text and
+error state. A workflow's final saved report or terminal error must remain visible
+when earlier model results contain partial progress, a different summary, or no
+answer. A result's truncated display summary is not its full answer.
+
+Code-audit graph reads also project explicit legacy evidence lineage through
+`task_audit_lineage.go`, after task owner/tenant admission. Only the bound source
+revision and saved checkpoint/track metadata are used. Restored intents and
+source facts are read-only, use negative view IDs, and never become persisted
+worker jobs. Unknown or unrelated observations stay unlinked; other workbench
+graphs are unaffected. The projection is independently verified inside a SQL
+READ ONLY transaction by the optional lineage diagnostic.
+
+
+## Resource deletion
+
+Migration 110 adds owner-scoped deletion receipts and retained conversation
+vulnerability evidence. Conversation and task deletion accept
+`deleteVulnerabilities` (default false). The choice and database changes commit
+together. File cleanup waits for revoked execution leases and local transcript
+writers, uses root-confined paths, and retries from receipts after restart.
+Ordinary conversations reclaim their workspace, transcripts and traffic cache.
+Tasks reclaim worker/MainAgent transcripts, workspace, attachments, traffic and
+firmware extraction files. Immutable finding proofs required by retained
+vulnerabilities remain readable in vulnerability management. Task tombstones and
+finding provenance remain in PostgreSQL; deleted tasks cannot be executed.
+Workbench chat deletion reclaims MainAgent history and transcripts; its workspace
+is shared with the separately controlled task and is reclaimed with that task.
+
+`aiToolExecutionDeletions`, `aiTaskToolExecutionDeletions` and
+`aiApprovalDeletions` accept selected IDs and return per-item results. Active
+execution records remain until their run ends. Completed tool records remove
+only the selected call and its correlated results, including repeated tool IDs.
+Recording writes lock their resource before committing, preventing a late model
+response from recreating payloads after deletion. Deployment does not purge
+historical resources automatically.
+
+Migration 112 fixes the resource-deletion trigger helper's ambiguous `kind`
+reference. Its resource parameter has a distinct alias from the receipt table's
+`kind` column. Deleting populated task/chat history must exercise the real
+database fences: chat receipts allow only MainAgent history, task receipts allow
+their task's history, and receipts from other scopes or transactions cannot
+authorize writes. Regression coverage includes code audit chats/tasks with both
+vulnerability choices, retained worker files, repeat deletion and foreign owners.

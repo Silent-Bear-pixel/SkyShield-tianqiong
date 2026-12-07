@@ -74,6 +74,40 @@ func TestConfinedNativeFileBashAndPTY(t *testing.T) {
 	if result.IsError || !strings.Contains(result.Flatten(), "worker still healthy") {
 		t.Fatal("ordinary failures stopped the local worker")
 	}
+	// The confined worker must preserve the beginning of large command output
+	// before Manager.Output takes its legacy tail and Forget removes the file.
+	tc.DeferCapture = true
+	result = call("Bash", map[string]any{"command": "python3 -c 'print(\"BEGIN-\" + \"证据\" * 12000 + \"-END\", end=\"\")'"})
+	if result.IsError || result.OutputPage == nil {
+		t.Fatal("large local output was truncated before reaching the harness", result.Flatten())
+	}
+	pageRaw, err := tool.NewOutputStore(tc.OutputDir).Read(*result.OutputPage, 100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page tool.OutputPage
+	if json.Unmarshal([]byte(pageRaw), &page) != nil || page.Content != "BEGIN-"+strings.Repeat("证据", 12000)+"-END" || !page.Coverage.InputComplete {
+		t.Fatal("confined command output lost bytes before the final capture")
+	}
+	if err := os.WriteFile(filepath.Join(root, "one-line.json"), []byte(strings.Repeat("evidence", 12000)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result = call("Read", map[string]any{"file_path": "one-line.json"})
+	if result.IsError || !strings.Contains(result.Flatten(), strings.Repeat("evidence", 12000)) {
+		t.Fatal("local Read still truncated a long line before context allocation")
+	}
+	if err := os.WriteFile(filepath.Join(root, "large.txt"), []byte(strings.Repeat("证据", 200000)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result = call("Read", map[string]any{"file_path": "large.txt"})
+	if result.IsError || result.OutputPage == nil || len(result.Content) != 0 {
+		t.Fatal("large read was truncated or sent as an unbounded IPC frame")
+	}
+	pageRaw, err = tool.NewOutputStore(tc.OutputDir).Read(*result.OutputPage, 4096)
+	if err != nil || !strings.Contains(pageRaw, `"hasMore":true`) || !strings.Contains(pageRaw, "证据") {
+		t.Fatal("large local read snapshot is not pageable", err)
+	}
+	tc.DeferCapture = false
 	result = call("Bash", map[string]any{"command": "python3 -c 'import os; print(os.getenv(\"TIANQIONG_LLM_API_KEY\", \"clean\"))'"})
 	if result.IsError || !strings.Contains(result.Flatten(), "clean") || strings.Contains(result.Flatten(), "host-secret") {
 		t.Fatalf("inherited secrets: %s", result.Flatten())

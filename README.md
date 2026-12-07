@@ -11,6 +11,8 @@
 | 本地单机 | `http://127.0.0.1:3000` | `http://服务器IP:3000` | `0.0.0.0:3000` |
 | Docker | `https://127.0.0.1:8443` | `https://服务器IP:8443` | `0.0.0.0:8443` |
 
+本地部署如需 HTTPS，可运行 `./local.sh https --host 服务器IP` 增加 `https://服务器IP:3443` 入口，并在访问电脑上信任本地 CA；详见[本地 HTTPS 配置](docs/08-本地单机部署.md#本地-https-入口)。
+
 **全新部署**的管理员账号和初始密码均为 `admin`。首次登录后请修改密码。升级或重启已有实例时，请使用该实例当前的账号密码。
 
 ## 常用功能
@@ -19,6 +21,7 @@
 | --- | --- |
 | 资产 → 选择组织 | 查看根域名、子域名、IP 数量和资产明细。根域名详情提供层级树和可折叠拓扑，默认隐藏已识别的 CDN 节点，可按需显示。 |
 | AI 对话 → 探索链路 | 按任务阅读一次运行，查看每段的目的、来源、实际步骤及登记的发现。 |
+| 固件安全工作台 → 项目概况 / AI 任务 / 固件项目 / 固件漏洞 | 上传镜像，通过独立固件 Agent 使用 REA/Ghidra 等工具开展静态安全与合规检查，查看证据并导出六章测试报告。[部署与范围](docs/19-固件安全工作台.md) |
 | AI 对话 / AI 任务 → 反连监控 | 为 SSRF 等授权测试分配独立 HTTP/HTTPS、可选 DNS 地址，查看回连证据；AI 可自动申请、等待和停止探针。 |
 | 漏洞管理 → 漏洞详情 | 分别查看漏洞名称、类型、来源和复核状态。已保存的 HTTP 请求和响应可按 Raw 格式核对。 |
 | AI 设置 → AI 通知推送 | 配置漏洞通知渠道，查看投递记录和失败原因。 |
@@ -55,112 +58,32 @@ Linux 需安装 Go 1.26.10、Node.js 22、pnpm、Python 3、PostgreSQL 和 Redis
 
 ## Docker 一键部署
 
-Linux 部署机需安装 Docker Engine、Docker Compose 插件、Python 3 和 OpenSSL。在项目根目录运行对应命令。
+v0.1.0 支持 **Linux amd64、Docker Engine 28 或更新版本**。全新机器只需 Docker；Compose、证书生成、数据库初始化、默认字典和工具均由镜像提供，不需要本机 Go、Node、Python 或 OpenSSL。
+
+无需下载源码，可直接执行（替换服务器 IP）：
 
 ```bash
-./docker.sh                 # 按当前源码构建并启动
-./docker.sh pull            # 拉取 Docker Hub 上的配套镜像并启动
-./docker-start.sh           # 启动现有容器
-./docker-restart.sh         # 重启现有容器
-./docker.sh status          # 查看容器状态
-./docker.sh logs            # 查看日志
-./docker.sh stop            # 停止服务并保留数据
+docker run --rm -i -v /var/run/docker.sock:/var/run/docker.sock \
+  -e PUBLIC_HOST=服务器IP -e PUBLIC_PORT=8443 \
+  --entrypoint /usr/local/bin/skyshield-release \
+  solder110/skyshield-bootstrap:v0.1.0 up
 ```
 
-首次启动使用自签名 HTTPS 证书。如需调整访问地址和证书名称，在 `.env` 配置 `PUBLIC_HOST` 和 `PUBLIC_PORT`。重启会中断运行中的任务。[配置示例](.env.example)
-
-Docker 镜像使用 `linux/amd64` 平台，四个应用镜像位于 Docker Hub 的 `solder110/skyshield-server`、`solder110/skyshield-frontend`、`solder110/skyshield-bootstrap` 和 `solder110/skyshield-nginx`。首次部署默认使用 `latest`。如需固定镜像标签，请通过 `.env` 的 `SKYSHIELD_IMAGE_TAG` 指定四个镜像均已发布的 `sha-<12 位提交号>`。
-
-默认配置继承 Linux 部署机的路由、VPN、DNS、hosts 和代理。宿主网络模式还会使用 3000、8080、9090 端口，PostgreSQL、Redis 和 Loki 通过项目网桥通信。遇到内网域名解析差异时，可运行 `./docker.sh network-check 内网域名或IP` 对比部署机与 Server 的结果。需要网桥隔离时可在 `.env` 设置 `SKYSHIELD_NETWORK_MODE=bridge`。[Docker 网络与部署说明](docs/15-Docker一键部署.md)
-
-首次启动在 `.local/secrets` 生成数据库、JWT 和 AI 加密密钥。请随业务数据备份，并保存在部署机上。Docker 部署引用上游分发的闭源 Agent 镜像，该组件适用上游授权条款。[闭源 Agent 说明](NOTICE-CLOSED-ARTIFACTS.md)
-
-### 外部 MCP 客户端
-
-MCP 与网页共用地址。默认本机入口为 `http://127.0.0.1:3000/mcp`，局域网可使用 `http://服务器IP:3000/mcp`；Docker 使用 `https://服务器域名或IP:8443/mcp`。如果部署时修改了端口或 `PUBLIC_HOST`，客户端地址须使用浏览器实际访问的地址再加 `/mcp`。
-
-登录天穹后，打开右上角 **MCP → 客户端授权与连接诊断**，按下面步骤配置。
-
-1. 新建一个客户端并填写便于识别的名称。
-2. 勾选该客户端可以读取的组织。“全部组织”会额外包含本人创建的无组织对话。
-3. 勾选需要开放的工具。漏洞复核会修改漏洞状态，只有额外勾选复核工具时才会开放。
-4. 点击创建并生成密钥。密钥只显示这一次，请复制保存。
-5. 把 MCP 地址和密钥填入外部客户端，然后回到同一窗口点击“测试连接”。提示握手和工具发现成功后，该客户端即可调用获准的工具。
-
-下面的示例使用 Docker HTTPS 地址。请把 `https://skyshield.example.com/mcp` 换成你的实际 MCP 地址，并把 `<MCP密钥>` 换成界面刚生成的密钥。JSON 配置需确保占位符保持为字符串内容，不要保留尖括号。
-
-**VS Code**
-
-```json
-{
-  "servers": {
-    "skyshield": {
-      "type": "http",
-      "url": "https://skyshield.example.com/mcp",
-      "headers": {
-        "Authorization": "Bearer <MCP密钥>"
-      }
-    }
-  }
-}
-```
-
-**Cursor**
-
-```json
-{
-  "mcpServers": {
-    "skyshield": {
-      "type": "streamable-http",
-      "url": "https://skyshield.example.com/mcp",
-      "headers": {
-        "Authorization": "Bearer <MCP密钥>"
-      }
-    }
-  }
-}
-```
-
-**Claude Code**
-
-```json
-{
-  "mcpServers": {
-    "skyshield": {
-      "type": "http",
-      "url": "https://skyshield.example.com/mcp",
-      "headers": {
-        "Authorization": "Bearer <MCP密钥>"
-      }
-    }
-  }
-}
-```
-
-**Codex**
-
-```toml
-[mcp_servers.skyshield]
-url = "https://skyshield.example.com/mcp"
-http_headers = { Authorization = "Bearer <MCP密钥>" }
-```
-
-轮换密钥会立即使旧密钥失效；撤销客户端也会立即关闭它的访问权限。AI 设置中的 MCP 页面用于管理“天穹连接外部 MCP 服务”，与这里的“外部客户端连接天穹”方向不同。[MCP 工具与权限说明](server/internal/mcp/README.md)
-
-## 卸载与干净重装
-
-`./uninstall.sh --mode local|docker|all` 默认保留数据和密钥。要放弃旧实例、从头安装，先预览，
-再彻底清除两种部署：
+已下载源码或 Release 中的 `deploy.sh` 时，也可执行：
 
 ```bash
-./uninstall.sh --mode all --purge --dry-run
-./uninstall.sh --mode all --purge --yes
-./docker.sh pull             # 或 ./local.sh start
+PUBLIC_HOST=服务器IP ./deploy.sh
+./deploy.sh status
+./deploy.sh logs server
+./deploy.sh stop
+./deploy.sh start
 ```
 
-彻底清除会永久删除数据库、扫描数据、密钥、Agent 身份、更新备份和本地构建/依赖，避免旧
-数据卷与新密钥混用。`.env` 默认保留，附加 `--remove-env` 可重置本机配置。
-[完整清理范围、自定义目录与权限](docs/17-卸载与干净重装.md)
+访问 `https://服务器IP:8443`，首次使用自签名证书。数据库、JWT、AI 加密密钥在新机器首次启动时随机生成，存入 `tianqiong_secrets` 数据卷；模型、FOFA/Hunter/Shodan 等 API Key 需在界面重新配置。发布镜像不包含开发机配置或业务数据。
+
+五个应用镜像为 `solder110/skyshield-{server,frontend,bootstrap,nginx,firmware-worker}:v0.1.0`。8 个扫描引擎使用公开的 `solder110/skyshield-engine-*` 镜像，按 digest 固定并验证 GitHub OIDC 签名；闭源 Agent 仍从其上游仓库直接拉取。当前完整应用发布仅验证 Linux amd64。
+
+`compose.release.yaml` 使用 Docker 网桥和命名数据卷，仅 Docker socket 需要宿主挂载。配置代理可在系统设置完成；宿主的 VPN/DNS/PAC 不会作为镜像配置复制到新机器。需要旧版宿主网络适配或从源码构建时，继续使用 `./docker.sh`。已有本地/源码部署应先备份并手动迁移密钥与数据，不要直接覆盖。[部署与迁移说明](docs/15-Docker一键部署.md)
 
 ## 开发与测试
 
@@ -185,3 +108,8 @@ python3 scripts/test_server_image_tools.py solder110/skyshield-server:latest
 SkyShield 采用 **[GNU AGPL-3.0](LICENSE)**（SPDX：`AGPL-3.0-only`）。该声明适用于 SkyShield 自有代码及修改，并保留各部分原有的授权条件。
 
 LunaFox 衍生源码继续遵循 `GPL-3.0-only`，原许可证和声明分别保存在 [GPLv3 原文](LICENSES/GPL-3.0-only.txt)及 [LunaFox 原始声明](LICENSES/LunaFox-NOTICE.txt)。GPLv3 与 AGPLv3 的组合遵循各自第 13 条，包括适用于组合作品的网络源码提供要求。`third_party/artex` 使用 `AGPL-3.0-only`，`third_party/norma` 使用 `Apache-2.0`，`third_party/go-mitmproxy` 使用 `MIT`；其他依赖和素材保留各自许可。完整范围见 [NOTICE](NOTICE)。闭源 Agent 继续受[独立条款](NOTICE-CLOSED-ARTIFACTS.md)约束。原有上游发行清单仅用于记录来源，不代表 SkyShield 已发布相同镜像或版本。
+
+
+### 安全工作台（一期代码审计）
+
+代码审计对话复用 `/ai/chat/`，选择“代码审计 Agent”后绑定源码项目/版本并发送提示词；工具记录统一在 `/ai/tool-executions/` 的代码审计筛选中查看。代码审计分组保留 `/code-audit/tasks/` 与源码项目管理，支持项目删除和按 skills 模板导出审计报告。先选择组织创建项目并上传源码版本，再对话分析或启动意图审计。发现关联组织应用资产并进入统一漏洞管理。内网工作台支持固定范围内的 fscan 和 BloodHound 数据分析；固件安全保留同级工作台结构。[代码审计说明](docs/17-安全工作台架构与一期代码审计.md)；[内网工作台说明](docs/18-内网工作台设计与实现.md)。

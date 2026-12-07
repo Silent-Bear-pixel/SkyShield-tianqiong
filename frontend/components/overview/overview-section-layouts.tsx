@@ -40,6 +40,10 @@ export const OVERVIEW_SCAN_SUMMARY_ITEM_CLASS = "flex min-h-20 flex-col justify-
 export const OVERVIEW_CURRENT_TASKS_HEADER_CLASS = "mb-2 flex items-center justify-between gap-3"
 export const OVERVIEW_CURRENT_TASKS_TABLE_VIEWPORT_CLASS = "overflow-x-auto border-t"
 export const OVERVIEW_OPERATIONAL_GRID_CLASS = `grid grid-cols-1 items-stretch gap-0 ${COMPACT_CONTENT_GUTTER_CLASS} py-3 xl:grid-cols-2 [&>section+section]:border-t [&>section+section]:border-border xl:[&>section+section]:border-l xl:[&>section+section]:border-t-0 xl:[&>section+section]:pl-4 xl:[&>section:first-child]:pr-4 [&>section]:min-w-0`
+export const OVERVIEW_SCAN_COLUMN_CLASS = "flex min-w-0 flex-col gap-3 pt-4 xl:pt-0"
+export const OVERVIEW_VULNERABILITY_SUMMARY_CLASS = "shrink-0 border-t border-border pt-3"
+export const OVERVIEW_VULNERABILITY_METRICS_CLASS = "grid min-w-0 grid-cols-4 divide-x divide-border"
+export const OVERVIEW_VULNERABILITY_METRIC_CLASS = "min-w-0 space-y-1 px-3 first:pl-0 last:pr-0"
 export const OVERVIEW_AGENT_LOCATION_MAP_HEADER_CLASS = "flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2"
 export const OVERVIEW_AGENT_LOCATION_MAP_BODY_CLASS = "flex min-w-0 flex-col pt-3 xl:min-h-0 xl:flex-1"
 // Only the primary visualizations gain height on wide canvases; compact metrics keep their established rhythm.

@@ -130,3 +130,11 @@ func RegisterAIScheduleRoutes(protected *gin.RouterGroup, h *handler.ScheduleHan
 	protected.DELETE("/aiSchedules/:schedule", h.Delete)
 	protected.POST("/aiSchedules/:schedule/actions", h.Action)
 }
+
+func RegisterAIResourceDeletionRoutes(protected *gin.RouterGroup, h *handler.ResourceDeletionHandler) {
+	protected.DELETE("/aiTasks/:task", h.Task)
+	protected.POST("/aiTaskDeletions", h.Batch("task"))
+	protected.POST("/aiToolExecutionDeletions", h.Batch("tool"))
+	protected.POST("/aiTaskToolExecutionDeletions", h.Batch("task_tool"))
+	protected.POST("/aiApprovalDeletions", h.Batch("approval"))
+}

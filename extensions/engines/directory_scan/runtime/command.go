@@ -1,6 +1,7 @@
 package directoryscanruntime
 
 import (
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	"strconv"
 
 	enginecontract "github.com/yyhuni/lunafox/engines/directory_scan/contract"
@@ -58,7 +59,7 @@ func BuildFFUFArgs(candidate string, config enginecontract.FfufConfig) ([]string
 	if config.Http2 {
 		args = append(args, "-http2")
 	}
-	for _, header := range config.Headers {
+	for _, header := range httpclient.CommandHeaders(config.Headers) {
 		args = append(args, "-H", header)
 	}
 	return args, nil

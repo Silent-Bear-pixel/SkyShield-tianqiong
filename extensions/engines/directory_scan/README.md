@@ -192,3 +192,7 @@ typed result port. The SDK flushes sparse streams every second. The final
 exact-identity winner pass reconciles successful executions; valid acknowledged
 observations remain durable if a later tool fails or the task is cancelled.
 Unresolved DNS candidates and incomplete/malformed tool lines are not published.
+
+## Browser HTTP defaults
+
+Target HTTP commands now use a randomly selected browser User-Agent by default. User-supplied User-Agent headers retain precedence and all other configured header bytes/order are preserved. HTTPX website probing retains its built-in random-agent option; screenshot capture, FFUF, Katana, Nuclei and Observer Ward receive an explicit command-level browser default. TLS certificate handling, rate/concurrency settings and HTTP evidence semantics are unchanged.

@@ -20,8 +20,8 @@ type TierConfig struct {
 type NudgeConfig struct {
 	// MaxContextLimitPct is the bottom of the pressure band.
 	MaxContextLimitPct float64
-	// MinContextLimitPct is both the first-sight floor and the usage floor for
-	// count-based tier triggers.
+	// MinContextLimitPct is the usage floor for growth-based nudges, including
+	// first sight and count-based tier triggers.
 	MinContextLimitPct float64
 	// EmergencyThresholdPct is where the voice turns urgent.
 	EmergencyThresholdPct float64
@@ -100,9 +100,11 @@ func DefaultConfig(modelContextLimit int) Config {
 			MinContextLimitPct:    0.45,
 			EmergencyThresholdPct: 0.95,
 			GrowthRatio:           0.05,
-			GrowthFloor:           50_000,
+			// Keep a nonzero clamp band: the former 50K..50K band disabled
+			// adaptation and delayed small-window compression until pressure.
+			GrowthFloor:           5_000,
 			GrowthCap:             50_000,
-			MinGrowthFloor:        20_000,
+			MinGrowthFloor:        5_000,
 			MinGrowthRatio:        0.45,
 			Tier2GrowthMultiplier: 1.5,
 		},

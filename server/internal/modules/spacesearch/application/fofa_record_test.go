@@ -8,7 +8,7 @@ func TestFofaRecordMappingPreservesURLAndAvoidsInventedDNS(t *testing.T) {
 	if !record.Importable || record.URL != raw || record.Hostname != "api.example.com" || record.Target != "example.com" {
 		t.Fatalf("observed URL changed: %+v", record)
 	}
-	assets := RecordAssets(ImportCommand{Record: record, Query: `domain="example.com"`, Selection: ImportSelection{OrganizationID: 4, SearchID: "fixture"}}, 3)
+	assets := RecordAssets(ImportCommand{Provider: FOFA, Record: record, Query: `domain="example.com"`, Selection: ImportSelection{OrganizationID: 4, SearchID: "fixture"}}, 3)
 	if len(assets) != 3 || assets[1].RecordType != "" || len(assets[1].RecordValue) != 0 || assets[2].URL != raw || assets[2].Webserver != "nginx" || assets[2].Extra["provider"] != "fofa" {
 		t.Fatalf("incorrect FOFA field mapping: %+v", assets)
 	}

@@ -21,8 +21,8 @@ import { normalizeError } from "@/lib/errors/normalize-error"
 import { textRole } from "@/lib/typography"
 import { api as artexAPI } from "@/services/artex-ai.service"
 import type { AITask } from "@/types/ai-task.types"
+import { AITaskDelete } from "./ai-task-delete"
 import { AITaskCreateDialog } from "./ai-task-create-dialog"
-import { AIDataDeleteButton } from "./ai-data-delete-button"
 
 export function AITaskStatusBadge({ task }: { task: AITask }) {
   const t = useTranslations("aiTasks")
@@ -30,7 +30,7 @@ export function AITaskStatusBadge({ task }: { task: AITask }) {
   return <Badge variant={key === "done" ? "success" : key === "failed" || key === "timeout" ? "error" : key === "running" ? "info" : "outline"}>{t(key)}</Badge>
 }
 
-export function AITaskList() {
+export function AITaskList({ workbenchKind = "asm", taskBase = "/ai/tasks", createAction }: { workbenchKind?: import("@/types/workbench.types").WorkbenchKind; taskBase?: string; createAction?: React.ReactNode }) {
   const t = useTranslations("aiTasks")
   const locale = useLocale()
   const user = useAuth().data?.user?.id
@@ -52,7 +52,7 @@ export function AITaskList() {
       setCategory(""); setCursors([""]); setPage(0)
     }
   }, [category, categories.data])
-  const list = useAITasks(cursors[page], true, { q:query || undefined, status:status || undefined, category:category || undefined })
+  const list = useAITasks(cursors[page], true, { workbenchKind, q:query || undefined, status:status || undefined, category:category || undefined })
   const save = async (task: AITask, patch: { displayName?: string; remark?: string; pinned?: boolean; categoryId?: string | null }) => {
     await metadata.mutateAsync({ id:task.id, patch })
   }
@@ -67,7 +67,7 @@ export function AITaskList() {
         <option value="">全部分类</option><option value="none">未分类</option>{categories.data?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
       <TaskCategoryManager categories={categories.data ?? []} onChanged={async () => { await Promise.all([categories.refetch(), list.refetch()]) }} />
-      <div className="ml-auto"><AITaskCreateDialog /></div>
+      <div className="ml-auto">{createAction ?? <AITaskCreateDialog />}</div>
     </div>
     {categories.error && <p className="text-sm text-destructive">任务分类加载失败，请刷新重试。</p>}
     <ContentHandoff owner="ai-task-list-content" layer="workspace" isLoading={list.isPending}
@@ -78,7 +78,7 @@ export function AITaskList() {
           <TableCell><RemarkEditor label={`任务 ${task.displayName}`} value={task.remark ?? ""} onSave={value => save(task, { remark:value })} /></TableCell>
           <TableCell className="max-w-md truncate">{task.goal}</TableCell>
           <TableCell><select aria-label={`任务 ${task.displayName} 分类`} className="h-8 max-w-40 rounded-md border bg-background px-2 text-sm" value={task.categoryId ?? ""} disabled={metadata.isPending} onChange={event => void save(task, { categoryId:event.target.value || null }).catch(error => toast.error((error as Error).message))}><option value="">未分类</option>{categories.data?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></TableCell>
-          <TableCell><AITaskStatusBadge task={task} /></TableCell><TableCell>{new Date(task.createdAt).toLocaleString(locale)}</TableCell><TableCell><div className="flex gap-2"><Button variant="outline" size="sm" render={<Link href={`/ai/tasks/${task.id}/`} />}>{t("view")}</Button><AIDataDeleteButton subject={task.displayName} request={{ kind: "task", id: task.id }} onDeleted={resetPage} /></div></TableCell>
+          <TableCell><AITaskStatusBadge task={task} /></TableCell><TableCell>{new Date(task.createdAt).toLocaleString(locale)}</TableCell><TableCell><Button variant="outline" size="sm" render={<Link href={`${taskBase}/${task.id}/`} />}>{t("view")}</Button> <AITaskDelete id={task.id} name={task.displayName} onDeleted={() => { if (list.data?.tasks.length === 1 && page > 0) setPage(value => value - 1) }} /></TableCell>
         </TableRow>)}{!list.data?.tasks.length && <TableRow><TableCell colSpan={7}>{t("empty")}</TableCell></TableRow>}</TableBody>
       </Table></div>
     </ContentHandoff>

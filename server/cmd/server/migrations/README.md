@@ -348,3 +348,34 @@ credentials before commit; interrupted or mismatched database/file state fails
 closed and requires explicit repair. The binding intentionally survives Agent
 row deletion, so restarting Compose never silently recreates a deleted Agent.
 No migration of existing deployment data is performed by this change.
+
+
+## Security workbenches (000086)
+
+The additive workbench migration binds code projects to organization-owned app
+assets, stores immutable source revisions, and binds audit runs to existing AI
+tasks. Targetless code findings must carry an organization, asset, workbench kind
+and fingerprint. Projection into the existing vulnerability inventory is atomic
+with the finding transaction and preserves review decisions and deletion tombstones.
+The down migration refuses to remove any deployed project evidence. See
+[the workbench architecture](../../../../docs/17-安全工作台架构与一期代码审计.md)
+for schema details, phased extensions, and validation limits.
+
+## Screen recording retirement (000104)
+
+The product no longer exposes screen capture, media import/playback/export,
+recorder test runners, or the `recording_evidence` Agent tool. Migration 000104
+removes only that shipped builtin catalog entry and its bindings. Custom tools,
+LLM call recordings, HTTP evidence, screenshots, finding retests and firmware
+reports retain their existing behavior. Historical recording tables and private
+files remain on disk; this migration does not purge user data or rewrite the
+published 000102/000103 migrations. The down migration is a no-op and does not
+reactivate the retired feature.
+
+## Firmware vulnerability management (000105)
+
+Adds an image/fingerprint management overlay and an insert projection trigger,
+backfilling existing firmware findings without modifying them. Review state and
+removal tombstones survive repeated analyses of the same immutable image. The
+existing project, task, evidence and report lifecycles remain authoritative.
+The down file is destructive isolated-test teardown only.

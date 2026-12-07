@@ -118,12 +118,26 @@ func runBashManaged(ctx context.Context, tc *ToolContext, command string, timeou
 	t, finished, output, err := tc.Tasks.RunForeground(ctx, spec, timeout)
 	if err != nil {
 		if t != nil {
+			info, _ := tc.Tasks.Get(t.ID)
+			if saved, ok := captureTaskOutput(tc, info, "Bash"); ok {
+				if saved.OutputPage != nil {
+					tc.Tasks.Forget(t.ID)
+				}
+				saved.IsError = true
+				return saved, nil
+			}
 			tc.Tasks.Forget(t.ID)
 		}
 		return Errorf("Error: " + err.Error()), nil
 	}
 	if finished {
 		info, _ := tc.Tasks.Get(t.ID)
+		if saved, ok := captureTaskOutput(tc, info, "Bash"); ok {
+			if saved.OutputPage != nil {
+				tc.Tasks.Forget(t.ID)
+			}
+			return saved, nil
+		}
 		tc.Tasks.Forget(t.ID)
 		if info.Status == TaskFailed {
 			if strings.TrimSpace(output) == "" {
@@ -146,6 +160,14 @@ func runBashManaged(ctx context.Context, tc *ToolContext, command string, timeou
 	}
 	out, _ := tc.Tasks.Output(t.ID, 0)
 	tc.Tasks.Kill(t.ID)
+	info, _ := tc.Tasks.Get(t.ID)
+	if saved, ok := captureTaskOutput(tc, info, "Bash"); ok {
+		if saved.OutputPage != nil {
+			tc.Tasks.Forget(t.ID)
+		}
+		saved.IsError = true
+		return saved, nil
+	}
 	tc.Tasks.Forget(t.ID)
 	return Errorf(Capture(tc, out) + fmt.Sprintf("\n\n[command timed out after %s]", timeout)), nil
 }

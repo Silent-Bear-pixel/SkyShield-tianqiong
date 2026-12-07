@@ -16,6 +16,7 @@ import (
 	"github.com/Autumn-27/norma/tool"
 	"github.com/yyhuni/lunafox/server/internal/ailocal"
 	"github.com/yyhuni/lunafox/server/internal/airuntime"
+	"github.com/yyhuni/lunafox/server/internal/aiwordlist"
 	"github.com/yyhuni/lunafox/server/internal/httpoutbound"
 	assetapp "github.com/yyhuni/lunafox/server/internal/modules/assetregistry/application"
 )
@@ -37,8 +38,25 @@ type ResumePhaseExecutor interface {
 }
 
 type SandboxExecutor struct {
-	Root    string
-	Resolve skillResolver
+	Root      string
+	Resolve   skillResolver
+	Wordlists *aiwordlist.Service
+}
+
+type PhaseWordlists struct {
+	Wordlist  string
+	Resolvers string
+}
+
+type WordlistPhaseExecutor interface {
+	ExecuteWordlistPhase(context.Context, int, string, Scope, string, string, int, bool, PhaseWordlists, func(string)) ([]byte, json.RawMessage, error)
+}
+
+func (e *SandboxExecutor) ExecuteWordlistPhase(ctx context.Context, user int, id string, target Scope, mode, phase string, maxWeb int, resume bool, dictionaries PhaseWordlists, progress func(string)) ([]byte, json.RawMessage, error) {
+	if _, ok := phaseLabels[phase]; !ok || maxWeb < 1 || maxWeb > 50 {
+		return nil, nil, errors.New("信息收集阶段或 Web 入口数量无效")
+	}
+	return e.executeManaged(ctx, user, id, target, mode, phase, maxWeb, resume, progress, dictionaries)
 }
 
 // Chat tools execute under work/sessions/<conversation>. Return an absolute
@@ -75,7 +93,7 @@ func (e *SandboxExecutor) ExecuteResumedPhase(ctx context.Context, user int, id 
 	return e.executeManaged(ctx, user, id, target, mode, phase, maxWeb, true, progress)
 }
 
-func (e *SandboxExecutor) executeManaged(ctx context.Context, user int, id string, target Scope, mode, phase string, maxWeb int, resume bool, progress func(string)) ([]byte, json.RawMessage, error) {
+func (e *SandboxExecutor) executeManaged(ctx context.Context, user int, id string, target Scope, mode, phase string, maxWeb int, resume bool, progress func(string), selections ...PhaseWordlists) ([]byte, json.RawMessage, error) {
 	ctx, release, permitErr := airuntime.AcquireAuxiliaryToolProcess(ctx)
 	if permitErr != nil {
 		return nil, nil, permitErr
@@ -136,6 +154,11 @@ func (e *SandboxExecutor) executeManaged(ctx context.Context, user int, id strin
 		readPaths = append(readPaths, relay.CABundle())
 	}
 	jobWorkspace := filepath.Join(workspace, runDir)
+	dictionaryEnv, err := e.prepareWordlists(ctx, root, runDir, mode, phase, selections)
+	if err != nil {
+		return nil, nil, err
+	}
+	environment = append(environment, dictionaryEnv...)
 	client, err := ailocal.NewClientWithReadPaths(ctx, jobWorkspace, "", environment, readPaths)
 	if err != nil {
 		return nil, nil, err
@@ -201,6 +224,46 @@ func (e *SandboxExecutor) executeManaged(ctx context.Context, user int, id strin
 	return readRunFiles(root, runDir, id)
 }
 
+func (e *SandboxExecutor) prepareWordlists(ctx context.Context, root *os.Root, runDir, mode, phase string, selections []PhaseWordlists) ([]string, error) {
+	var selected PhaseWordlists
+	if len(selections) > 0 {
+		selected = selections[0]
+	}
+	if selected.Wordlist != "" && phase != "dns_brute" && phase != "web" || selected.Resolvers != "" && phase != "dns_brute" {
+		return nil, errors.New("wordlist 仅用于 dns_brute/web，resolvers 仅用于 dns_brute")
+	}
+	if mode != "deep" {
+		return nil, nil
+	}
+	purposes := []struct{ purpose, name string }{}
+	if phase == "dns_brute" || phase == "" {
+		purposes = append(purposes, struct{ purpose, name string }{"subdomain", selected.Wordlist}, struct{ purpose, name string }{"resolver", selected.Resolvers})
+	}
+	if phase == "web" || phase == "" {
+		purposes = append(purposes, struct{ purpose, name string }{"directory", selected.Wordlist})
+	}
+	if len(purposes) == 0 {
+		return nil, nil
+	}
+	if e.Wordlists == nil {
+		return nil, errors.New("平台字典服务未配置")
+	}
+	workspace, err := root.OpenRoot(runDir)
+	if err != nil {
+		return nil, err
+	}
+	defer workspace.Close()
+	env := []string{}
+	for _, item := range purposes {
+		prepared, err := e.Wordlists.Prepare(ctx, workspace, item.purpose, item.name)
+		if err != nil {
+			return nil, err
+		}
+		env = append(env, prepared.Environment+"="+prepared.Path)
+	}
+	return env, nil
+}
+
 // Grant read/execute only to named regular binaries; never expose the entire
 // deployment data directory or follow a symlink to another private location.
 func localToolResources(dir string) ([]string, string) {
@@ -231,26 +294,20 @@ func readRunFiles(root *os.Root, dir, id string) ([]byte, json.RawMessage, error
 	if err != nil {
 		return nil, nil, err
 	}
-	var base string
+	var folder string
 	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() == ".tmp" || entry.Name() == ".task-output" {
+		if !entry.IsDir() || entry.Name() == ".tmp" || entry.Name() == ".task-output" || entry.Name() == ".wordlists" {
 			continue
 		}
-		// The sandbox also uses this directory as HOME, so tools may create
-		// configuration and caches alongside the target's result directory.
-		candidate := filepath.Join(dir, entry.Name(), "runs", id)
-		info, err := root.Stat(candidate)
-		if err != nil || !info.IsDir() {
-			continue
-		}
-		if base != "" {
+		if folder != "" {
 			return nil, nil, errors.New("采集结果目录不唯一")
 		}
-		base = candidate
+		folder = entry.Name()
 	}
-	if base == "" {
+	if folder == "" {
 		return nil, nil, errors.New("采集未生成结果目录")
 	}
+	base := filepath.Join(dir, folder, "runs", id)
 	read := func(name string, limit int64) ([]byte, error) {
 		file, err := root.Open(filepath.Join(base, name))
 		if err != nil {
@@ -290,7 +347,6 @@ func passiveCoverage(raw json.RawMessage, source, stderr []byte) json.RawMessage
 			Name       string `json:"name"`
 			Status     string `json:"status"`
 			ReturnCode int    `json:"returncode"`
-			Attempts   int    `json:"attempts"`
 		} `json:"sources"`
 	}
 	if json.Unmarshal(source, &current) != nil {
@@ -318,9 +374,6 @@ func passiveCoverage(raw json.RawMessage, source, stderr []byte) json.RawMessage
 			succeeded = append(succeeded, name)
 		} else if entry.Status == "failed" || entry.Status == "timeout" {
 			item := map[string]any{"source": name, "status": entry.Status}
-			if entry.Attempts >= 1 && entry.Attempts <= 3 {
-				item["attempts"] = entry.Attempts
-			}
 			if name == "certificate_transparency" && entry.ReturnCode == 22 {
 				if match := curlStatusPattern.FindSubmatch(stderr); len(match) == 2 {
 					if status, err := strconv.Atoi(string(match[1])); err == nil && status >= 100 && status <= 599 {
@@ -369,10 +422,11 @@ func sanitizedCoverage(raw []byte) json.RawMessage {
 	}
 	details := map[string]any{}
 	for name, allowed := range map[string][]string{
-		"ports": {"total", "completed", "timed_out", "failed", "unprocessed", "reused"},
-		"web":   {"discovered_origins", "selected", "omitted", "attempted", "completed", "partial", "failed", "timed_out", "pending", "workers", "per_worker_rate", "crawler_timed_out", "crawler_failed", "failed_requests"},
-		"axfr":  {"success", "refused", "failed", "timeout"},
-		"http":  {"seeds", "alive", "cdn_ips_excluded"},
+		"dns_brute": {"discovered"},
+		"ports":     {"total", "completed", "timed_out", "failed", "unprocessed"},
+		"web":       {"discovered_origins", "selected", "omitted", "attempted", "completed", "partial", "failed", "timed_out", "pending", "workers", "per_worker_rate"},
+		"axfr":      {"success", "refused", "failed", "timeout"},
+		"http":      {"seeds", "alive", "cdn_ips_excluded"},
 	} {
 		var values map[string]json.RawMessage
 		if json.Unmarshal(manifest.Coverage[name], &values) != nil {
@@ -394,7 +448,6 @@ func sanitizedCoverage(raw []byte) json.RawMessage {
 			Source     string `json:"source"`
 			Status     string `json:"status"`
 			HTTPStatus int    `json:"http_status"`
-			Attempts   int    `json:"attempts"`
 		} `json:"failed_sources"`
 	}
 	if json.Unmarshal(manifest.Coverage["organization"], &organization) == nil {
@@ -410,9 +463,6 @@ func sanitizedCoverage(raw []byte) json.RawMessage {
 				continue
 			}
 			value := map[string]any{"source": item.Source, "status": item.Status}
-			if item.Attempts >= 1 && item.Attempts <= 3 {
-				value["attempts"] = item.Attempts
-			}
 			if item.HTTPStatus >= 100 && item.HTTPStatus <= 599 {
 				value["http_status"] = item.HTTPStatus
 			}

@@ -12,6 +12,10 @@ import (
 // tool-use ID, and only until another identical call begins. Pre-attribution
 // records stay visible but are deliberately not paired with guessed results.
 func (s *TaskStore) ListTaskToolExecutions(ctx context.Context, user int, query string, before int64, limit int, detail bool) ([]aiapp.TaskToolExecution, error) {
+	return s.ListWorkbenchToolExecutions(ctx, user, query, before, limit, detail, "asm")
+}
+
+func (s *TaskStore) ListWorkbenchToolExecutions(ctx context.Context, user int, query string, before int64, limit int, detail bool, kind string) ([]aiapp.TaskToolExecution, error) {
 	comparison := "(?=0 OR u.id<?)"
 	input, output := "left(COALESCE(u.detail,''),500)", "left(COALESCE(result.detail,''),500)"
 	if detail {
@@ -35,11 +39,11 @@ func (s *TaskStore) ListTaskToolExecutions(ctx context.Context, user int, query 
     AND later.kind='tool_use' AND later.id>u.id AND later.id<x.id)
   ORDER BY x.id LIMIT 1
  ) result ON TRUE
- WHERE task.tenant_id=? AND task.owner_user_id=? AND task.deleted_at IS NULL AND tenant.status='active' AND a.is_active=TRUE AND u.kind='tool_use'
+ WHERE task.tenant_id=? AND task.owner_user_id=? AND task.deleted_at IS NULL AND tenant.status='active' AND a.is_active=TRUE AND u.kind='tool_use' AND task.workbench_kind=?
   AND (?='' OR u.tool ILIKE ? ESCAPE '\' OR u.detail ILIKE ? ESCAPE '\') AND ` + comparison + `
  ORDER BY u.id DESC LIMIT ?`
 	pattern := "%" + strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(query) + "%"
 	items := []aiapp.TaskToolExecution{}
-	err := s.db.WithContext(ctx).Raw(statement, assetapp.DefaultTenantID, user, query, pattern, pattern, before, before, limit).Scan(&items).Error
+	err := s.db.WithContext(ctx).Raw(statement, assetapp.DefaultTenantID, user, kind, query, pattern, pattern, before, before, limit).Scan(&items).Error
 	return items, err
 }

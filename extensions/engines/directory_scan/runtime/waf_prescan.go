@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	"io"
 	"net/http"
 	"net/url"
@@ -19,7 +20,6 @@ import (
 
 const (
 	wafProbePathPrefix = "/__lunafox_waf_probe__"
-	wafProbeUserAgent  = "Fuzz Faster U Fool v2.2.1"
 	wafProbeBodyLimit  = 64 * 1024
 )
 
@@ -77,12 +77,13 @@ func newWAFPrescan(config enginecontract.FfufConfig) (*wafPrescan, error) {
 		header.Add(strings.TrimSpace(name), strings.TrimSpace(value))
 	}
 	if header.Get("User-Agent") == "" {
-		header.Set("User-Agent", wafProbeUserAgent)
+		header.Set("User-Agent", httpclient.RandomUserAgent())
 	}
 	client := &http.Client{
 		Timeout: time.Duration(config.RequestTimeout) * time.Second,
 		Transport: &http.Transport{
 			// Target traffic parity with FFUF: target certificates are not verified.
+			Proxy:           http.ProxyFromEnvironment,
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error {

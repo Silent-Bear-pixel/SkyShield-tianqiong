@@ -78,11 +78,7 @@ type Session struct {
 	// providerTokens is the input size the provider last reported. It is
 	// authoritative where available: a local estimate can drift, and the whole
 	// pressure ladder keys off this number.
-	providerTokens         int
-	providerEstimate       int
-	lastProjectionEstimate int
-	overhead               int
-	outputReservation      int
+	providerTokens int
 	// emergencyFloor, when non-zero, forces the view to build under this ceiling
 	// after a prompt-too-long error taught us the real window.
 	emergencyFloor int
@@ -190,41 +186,49 @@ func (s *Session) View(msgs []llm.Message) []llm.Message {
 	s.notePriorTurnOutcome(msgs)
 
 	cfg := s.cfg
-	cfg.ModelContextLimit = max(1, cfg.ModelContextLimit-s.outputReservation)
 	if s.emergencyFloor > 0 {
 		// A prompt-too-long error taught us the real window. Build to it, rather
 		// than to the configured one that just failed.
-		cfg.ModelContextLimit = max(1, min(cfg.ModelContextLimit, s.emergencyFloor-s.outputReservation))
+		cfg.ModelContextLimit = s.emergencyFloor
 	}
 
-	res := noa.ProcessTurn(noa.ProcessTurnInput{
-		Messages:    cores,
-		State:       s.state,
-		Config:      cfg,
-		TokenCount:  tokens,
-		CountTokens: countViewTextTokens,
-	})
+	allowed := s.nudgeAllowed(tokens)
+	var res noa.ProcessTurnResult
+	var view []noa.CoreMessage
+	var out []llm.Message
+	for pass := 0; pass < 2; pass++ {
+		res = noa.ProcessTurn(noa.ProcessTurnInput{
+			Messages: cores, State: s.state, Config: cfg, TokenCount: tokens,
+		})
+		view = res.Messages
+		s.nudgedLastTurn = res.Nudge != nil && allowed
+		if s.nudgedLastTurn {
+			_, text := noa.RenderNudgeText(*res.Nudge, noa.NudgeSections{})
+			view = append(view, noa.CoreMessage{
+				ID: noa.NudgeMessageID, Role: noa.RoleUser, ContentType: noa.CTText, Text: text,
+			})
+		}
+		out = Reassemble(view, msgs, sc, ReassembleOptions{State: &res.State, Tag: true})
+		sent := estimateMessages(out)
+		threshold := float64(cfg.ModelContextLimit) * cfg.Truncate.Threshold
+		if pass == 0 && cfg.ModelContextLimit > 0 && float64(tokens) < threshold && float64(sent) >= threshold {
+			// Tags and the compression prompt are part of the request too. If
+			// they push it into the emergency band, rebuild once with that cost
+			// included so the mechanical valve can run before sending it.
+			tokens = sent
+			continue
+		}
+		break
+	}
+	s.lastTokenCount = tokens
 	s.state = res.State
 	s.sidecar = sc
 	s.lastTruncatedCount = res.TruncatedCount
-
-	view := res.Messages
-	s.nudgedLastTurn = false
-	if res.Nudge != nil && s.nudgeAllowed(tokens) {
-		voice, text := noa.RenderNudgeText(*res.Nudge, noa.NudgeSections{})
-		_ = voice
-		view = append(view, noa.CoreMessage{
-			ID: noa.NudgeMessageID, Role: noa.RoleUser, ContentType: noa.CTText, Text: text,
-		})
-		s.nudgedLastTurn = true
-	}
 	// lastView is what the model's refs will be resolved against, so it must be
 	// the array the model actually sees — nudge included.
 	s.lastView = view
 
-	out := Reassemble(view, msgs, sc, ReassembleOptions{State: &s.state, Tag: true})
 	s.lastSentTokens = estimateMessages(out)
-	s.lastProjectionEstimate = estimateProjectedTokens(cores, s.state, s.cfg) + s.overhead
 	return out
 }
 
@@ -332,7 +336,7 @@ func lastAssistantCalledCompress(msgs []llm.Message) bool {
 // to the provider's number, never to discard it as "drift". Callers hold the
 // lock.
 func (s *Session) resolveTokenCount(cores []noa.CoreMessage) int {
-	est := estimateProjectedTokens(cores, s.state, s.cfg) + s.overhead
+	est := estimateProjectedTokens(cores, s.state, s.cfg)
 	p := s.providerTokens
 	if p <= 0 {
 		return est
@@ -344,9 +348,6 @@ func (s *Session) resolveTokenCount(cores []noa.CoreMessage) int {
 	if s.providerTokensAt < s.lastCompressAt {
 		return est
 	}
-	if s.providerEstimate > 0 {
-		p += est - s.providerEstimate
-	}
 	return max(est, p)
 }
 
@@ -357,12 +358,8 @@ func (s *Session) resolveTokenCount(cores []noa.CoreMessage) int {
 // array still contains everything prune removes, so counting it pins the figure
 // high forever and drives compression that reclaims nothing.
 func estimateProjectedTokens(cores []noa.CoreMessage, state noa.CompressionState, cfg noa.Config) int {
-	return noa.ProjectedTokenCount(cores, state, cfg, countViewTextTokens)
+	return noa.ProjectedTokenCount(cores, state, cfg, nil)
 }
-
-// Match the outbound estimator's byte ratio and allow for protocol fields and
-// ref tags. A /4 estimate undercounts large ASCII outputs before transmission.
-func countViewTextTokens(text string) int { return (len(text)*2+6)/7 + 24 }
 
 // estimateCoreTokens sums the RAW projection, ignoring what prune would hide.
 // Use it only where the raw history size is genuinely the question (e.g.
@@ -444,7 +441,6 @@ func (s *Session) noteProviderTokens(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.providerTokens = n
-	s.providerEstimate = s.lastProjectionEstimate
 	s.providerTokensAt = s.state.Stats.CompressionCount
 }
 

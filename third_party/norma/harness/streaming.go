@@ -15,12 +15,13 @@ import (
 // blocks every tool queued behind it until it finishes. Results are yielded in
 // arrival order; progress is yielded as soon as it arrives.
 type streamExec struct {
-	batch  int
-	ctx    context.Context // immutable phase deadline, including during settlement
-	l      *loop
-	mu     sync.Mutex
-	tools  []*tracked
-	notify chan struct{} // pinged when a tool completes or emits progress
+	outputBudget *roundOutputBudget
+	batch        int
+	ctx          context.Context // immutable phase deadline, including during settlement
+	l            *loop
+	mu           sync.Mutex
+	tools        []*tracked
+	notify       chan struct{} // pinged when a tool completes or emits progress
 }
 
 type toolStatus int
@@ -48,7 +49,9 @@ func newStreamExec(l *loop) *streamExec {
 	if l.in.ObserveToolTiming {
 		l.observedRounds++
 	}
-	return &streamExec{l: l, ctx: l.toolCtx, notify: make(chan struct{}, 1)}
+	budget := newRoundOutputBudget(l)
+	ctx := context.WithValue(l.toolCtx, roundOutputKey{}, budget)
+	return &streamExec{l: l, ctx: ctx, outputBudget: budget, notify: make(chan struct{}, 1)}
 }
 
 func (e *streamExec) ping() {
@@ -63,7 +66,7 @@ func (e *streamExec) add(block llm.ContentBlock, clock *toolClock) {
 	e.mu.Lock()
 	safe := false
 	if t, ok := e.l.in.Tools.Get(block.Name); ok {
-		safe = t.IsConcurrencySafe(block.Input)
+		safe = t.IsConcurrencySafe(block.ToolInput())
 	}
 	e.tools = append(e.tools, &tracked{block: block, safe: safe, clock: clock})
 	e.mu.Unlock()

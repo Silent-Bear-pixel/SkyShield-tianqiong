@@ -2,6 +2,30 @@
   "$schema": "service-mock-exceptions.v1",
   "entries": [
     {
+      "file": "services/intranet.service.ts",
+      "owner": "Intranet workbench",
+      "reason": "Organization-scoped scans and BloodHound ingestion require the authenticated backend. Network mocks explicitly return 501.",
+      "status": "mock-unsupported",
+      "reviewTrigger": "When organization and directory graph fixtures exist",
+      "recoveryPath": "Use the local backend and isolated localhost integration tests"
+    },
+    {
+      "file": "services/intranet-chat.service.ts",
+      "owner": "Intranet workbench",
+      "reason": "Project-bound conversations require persisted task ownership and evidence. Network mocks explicitly return 501.",
+      "status": "mock-unsupported",
+      "reviewTrigger": "When intranet task lifecycle fixtures exist",
+      "recoveryPath": "Use the local backend; shared chat tests use isolated fixtures"
+    },
+    {
+      "file": "services/code-audit-chat.service.ts",
+      "owner": "Code audit workbench",
+      "reason": "Task-backed conversation lifecycle requires the authenticated backend and persisted audit evidence. Network mock explicitly returns 501.",
+      "status": "mock-unsupported",
+      "reviewTrigger": "When source revision and conversation lifecycle fixtures exist",
+      "recoveryPath": "Use the local backend; browser tests intercept isolated conversation fixtures"
+    },
+    {
       "file": "services/asset-coverage.service.ts",
       "owner": "Asset inventory and AI workbench",
       "reason": "Coverage requires persisted root associations and owner-scoped AI facts; the network mock explicitly returns 501 for these backend-dependent views.",
@@ -10,12 +34,12 @@
       "recoveryPath": "Use the local backend; graph interaction smoke tests use isolated network fixtures"
     },
     {
-      "file": "services/ai-data-deletion.service.ts",
-      "owner": "AI workbench",
-      "reason": "Deletion requires owner-scoped persistent records and filesystem transactions. The network mock returns 501 and never forwards these destructive routes to a real backend.",
+      "file": "services/workbench.service.ts",
+      "owner": "Code audit workbench",
+      "reason": "Immutable source and evidence need the authenticated backend. Network mock returns 501 explicitly.",
       "status": "mock-unsupported",
-      "reviewTrigger": "When owned AI conversation, task and traffic fixtures are added to the network mock",
-      "recoveryPath": "Use the local backend; deletion contract tests run against an isolated PostgreSQL database and temporary file stores"
+      "reviewTrigger": "When source revision mock fixtures exist",
+      "recoveryPath": "Use a local backend; interaction tests intercept isolated fixtures"
     }
   ]
 }

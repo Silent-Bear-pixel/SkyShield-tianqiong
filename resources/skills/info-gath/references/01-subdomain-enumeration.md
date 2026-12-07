@@ -14,7 +14,13 @@
 
 ## 主动字典
 
-仅 `--deep` 且非 stealth 时执行 shuffledns。通过环境变量覆盖依赖路径：
+仅 `--deep` 且非 stealth 时执行主动字典枚举。优先使用产品镜像中的 dnsx，并启用 wildcard 过滤；独立环境也可使用 shuffledns + massdns。
+
+SkyShield 托管阶段自动使用“工具→字典”的默认子域字典与 DNS resolver 字典。需要用户上传的字典时，先调用 `list_agent_wordlists` 获取资源名称，再为 `run_info_gather_phase` 的 `wordlist` / `resolvers` 参数指定 `wordlists/{id}`。自定义字典没有用途标签时，省略列表工具的 purpose 参数查看全部。
+
+通过 Bash 使用脚本时，先调用 `prepare_agent_wordlist`（purpose 为 subdomain、resolver 或 directory），把所选字典准备到当前工作区。脚本自动读取当前工作目录下 `.wordlists/<purpose>.json`；切换工作目录后，使用工具返回的环境变量与 path 显式传入。
+
+源码独立运行使用项目 `resources/wordlists/manifest.json` 指定的默认字典，不依赖 `/usr/share/seclists`。也可通过 `RECON_WORDLISTS_DIR` 指定包含 manifest.json 的应用字典目录，或使用以下变量明确选择文件：
 
 ```bash
 export RECON_DNS_WORDLIST=/path/to/subdomains.txt
@@ -22,7 +28,7 @@ export RECON_RESOLVERS=/path/to/resolvers.txt
 bash scripts/recon.sh example.com --deep
 ```
 
-缺少工具、字典或 resolver 文件时明确记为 skipped，不宣称完成主动枚举。
+缺少工具、字典或 resolver 文件时分别报告原因，不宣称完成主动枚举。工作区字典是本次选定版本的副本，删除对话或任务时随其工作区清理；平台原始字典仍由“工具→字典”管理。
 
 ## 解析和 AXFR
 

@@ -36,6 +36,7 @@ type AppSidebarNavItem = {
     }>;
 };
 type AppSidebarNavGroup = {
+    id: string;
     label?: string;
     items: AppSidebarNavItem[];
 };
@@ -128,9 +129,25 @@ function AppSidebarNavigationGroup({ collapsedMenuKey, current, group, isCollaps
     onCollapsedMenuClose: () => void;
     onCollapsedMenuOpen: (menu: AppSidebarCollapsedMenuState) => void;
 }) {
-    return (<SidebarGroup>
-      {group.label ? <SidebarGroupLabel>{group.label}</SidebarGroupLabel> : null}
-      <SidebarGroupContent>
+    const isActive = group.items.some(item => isSidebarNavigationItemActive(item, current, normalize));
+    const [isOpen, setIsOpen] = React.useState(isActive);
+    const storageKey = `skyshield.sidebar.group.${group.id}`;
+    React.useEffect(() => {
+        try {
+            setIsOpen(isActive || window.localStorage.getItem(storageKey) === "true");
+        } catch {
+            setIsOpen(isActive);
+        }
+    }, [current, isActive, storageKey]);
+    const changeOpen = (open: boolean) => {
+        setIsOpen(open);
+        try {
+            window.localStorage.setItem(storageKey, String(open));
+        } catch {
+            // Storage can be disabled; the current navigation remains usable.
+        }
+    };
+    const content = (<SidebarGroupContent>
         <SidebarMenu>
           {group.items.map((item) => {
             const isActive = isSidebarNavigationItemActive(item, current, normalize);
@@ -151,7 +168,20 @@ function AppSidebarNavigationGroup({ collapsedMenuKey, current, group, isCollaps
           })}
         </SidebarMenu>
       </SidebarGroupContent>
-    </SidebarGroup>);
+    );
+    if (isCollapsedDesktop || !group.label) {
+        return (<SidebarGroup data-sidebar-group={group.id}>
+          {group.label ? <SidebarGroupLabel>{group.label}</SidebarGroupLabel> : null}
+          {content}
+        </SidebarGroup>);
+    }
+    return (<Collapsible open={isOpen} onOpenChange={changeOpen} render={<SidebarGroup data-sidebar-group={group.id}/>}>
+      <CollapsibleTrigger render={<SidebarGroupLabel interactive/>}>
+        <span>{group.label}</span>
+        <IconChevronRight className="ml-auto"/>
+      </CollapsibleTrigger>
+      {isOpen ? <CollapsibleContent>{content}</CollapsibleContent> : null}
+    </Collapsible>);
 }
 function CollapsedSidebarSubmenu({ current, isClosing, menu, normalize, onClose, onCloseImmediately, onKeepOpen, }: {
     current: string;
@@ -252,6 +282,7 @@ export function AppSidebar({ warmup = false, ...props }: React.ComponentProps<ty
     }), []);
     const navGroups = React.useMemo<AppSidebarNavGroup[]>(() => [
         {
+            id: 'workspace',
             label: t('workspace'),
             items: [
                 {
@@ -272,6 +303,7 @@ export function AppSidebar({ warmup = false, ...props }: React.ComponentProps<ty
             ],
         },
         {
+            id: 'assetsAndRisk',
             label: t('assetsAndRisk'),
             items: [
                 {
@@ -297,6 +329,7 @@ export function AppSidebar({ warmup = false, ...props }: React.ComponentProps<ty
             ],
         },
         {
+            id: 'aiWorkbench',
             label: t('aiWorkbench'),
             items: [
                 {
@@ -336,7 +369,38 @@ export function AppSidebar({ warmup = false, ...props }: React.ComponentProps<ty
                 },
             ],
         },
+        ...[
+            { label: "codeAuditWorkbench", base: "/code-audit", ready: true },
+            { label: "internalPentestWorkbench", base: "/internal-pentest", ready: false },
+            { label: "firmwareAuditWorkbench", base: "/firmware-audit", ready: true },
+        ].map(workbench => ({
+            id: workbench.label,
+            label: t(workbench.label),
+            items: [
+                ...(workbench.base === "/internal-pentest" ? [
+                    { title: t('networkOverview'), url: `${workbench.base}/overview/`, icon: semanticIcons.navigation.overview },
+                    { title: t('networkProjects'), url: `${workbench.base}/projects/`, icon: semanticIcons.concept.asset },
+                    { title: t('networkAssets'), url: `${workbench.base}/assets/`, icon: semanticIcons.concept.workflow },
+                    { title: 'BloodHound', url: `${workbench.base}/directory/`, icon: semanticIcons.concept.workflow },
+                    { title: t('aiTasks'), url: `${workbench.base}/tasks/`, icon: semanticIcons.concept.scheduledScan },
+                ] : workbench.base === "/firmware-audit" ? [
+                    { title: "项目概况", url: `${workbench.base}/overview/`, icon: semanticIcons.navigation.overview },
+                    { title: t("aiTasks"), url: `${workbench.base}/tasks/`, icon: semanticIcons.concept.scheduledScan },
+                    { title: "固件项目", url: `${workbench.base}/projects/`, icon: semanticIcons.concept.asset },
+                    { title: "固件漏洞", url: `${workbench.base}/vulnerabilities/`, icon: semanticIcons.concept.vulnerability },
+                ] : workbench.ready ? [
+                    { title: t('codeOverview'), url: `${workbench.base}/overview/`, icon: semanticIcons.navigation.overview },
+                    { title: t('aiTasks'), url: `${workbench.base}/tasks/`, icon: semanticIcons.concept.scheduledScan },
+                    { title: t('codeProjects'), url: `${workbench.base}/projects/`, icon: semanticIcons.concept.asset },
+                ] : [
+                    { title: t('aiChat'), url: `${workbench.base}/chat/`, icon: semanticIcons.concept.agent, badge: t('planned') },
+                    { title: t('aiTasks'), url: `${workbench.base}/tasks/`, icon: semanticIcons.concept.scheduledScan, badge: t('planned') },
+                    { title: t('aiToolExecutions'), url: `${workbench.base}/tool-executions/`, icon: semanticIcons.concept.tool, badge: t('planned') },
+                ]),
+            ],
+        })),
         {
+            id: 'scanning',
             label: t('scanning'),
             items: [
                 {
@@ -357,6 +421,7 @@ export function AppSidebar({ warmup = false, ...props }: React.ComponentProps<ty
             ],
         },
         {
+            id: 'tools',
             label: t('tools'),
             items: [
                 { title: t('repeater'), url: "/tools/repeater/", icon: semanticIcons.action.refresh },
@@ -383,6 +448,7 @@ export function AppSidebar({ warmup = false, ...props }: React.ComponentProps<ty
             ],
         },
         {
+            id: 'system',
             label: t('system'),
             items: [
                 {
@@ -452,7 +518,7 @@ export function AppSidebar({ warmup = false, ...props }: React.ComponentProps<ty
 
       {/* Sidebar main content area */}
       <SidebarContent>
-        {navGroups.map((group, index) => (<AppSidebarNavigationGroup collapsedMenuKey={collapsedMenu?.key} current={current} group={group} isCollapsedDesktop={isCollapsedDesktop} key={group.label ?? `top-navigation-${index}`} normalize={normalize} onCollapsedMenuClose={closeCollapsedMenu} onCollapsedMenuOpen={openCollapsedMenu}/>))}
+        {navGroups.map((group) => (<AppSidebarNavigationGroup collapsedMenuKey={collapsedMenu?.key} current={current} group={group} isCollapsedDesktop={isCollapsedDesktop} key={group.id} normalize={normalize} onCollapsedMenuClose={closeCollapsedMenu} onCollapsedMenuOpen={openCollapsedMenu}/>))}
       </SidebarContent>
 
       {/* Sidebar footer */}

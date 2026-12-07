@@ -15,10 +15,11 @@ type TaskMetadataUpdate struct {
 }
 
 type TaskListFilter struct {
-	Query      string
-	Status     string
-	CategoryID *int64
-	NoCategory bool
+	WorkbenchKind string
+	Query         string
+	Status        string
+	CategoryID    *int64
+	NoCategory    bool
 }
 
 type TaskMetadataStore interface {
@@ -53,7 +54,7 @@ func (f *TaskFacade) UpdateMetadata(ctx context.Context, user int, id int64, upd
 
 func (f *TaskFacade) ListFiltered(ctx context.Context, user int, before int64, filter TaskListFilter) ([]Task, error) {
 	filter.Query = strings.TrimSpace(filter.Query)
-	if user <= 0 || before < 0 || len(filter.Query) > 1000 || !utf8.ValidString(filter.Query) || strings.ContainsRune(filter.Query, '\x00') || filter.CategoryID != nil && (*filter.CategoryID <= 0 || filter.NoCategory) {
+	if !ValidWorkbenchKind(filter.WorkbenchKind) || user <= 0 || before < 0 || len(filter.Query) > 1000 || !utf8.ValidString(filter.Query) || strings.ContainsRune(filter.Query, '\x00') || filter.CategoryID != nil && (*filter.CategoryID <= 0 || filter.NoCategory) {
 		return nil, ErrInvalidInput
 	}
 	switch filter.Status {

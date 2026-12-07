@@ -112,6 +112,9 @@ def compose(*, base_only=False):
         for path in (ROOT / ".local/network/compose.network.yaml", state_path("docker") / "compose.release.json"):
             if path.is_file() and not path.is_symlink():
                 args += ["-f", path]
+    local_override = ROOT / ".local/compose.local.yaml"
+    if local_override.is_file() and not local_override.is_symlink():
+        args += ["-f", local_override]
     return args
 
 

@@ -6,6 +6,7 @@ import contextlib
 import base64
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 import pathlib
@@ -14,11 +15,13 @@ import shlex
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -41,6 +44,8 @@ REDIS_PORT = int(os.environ.get("SKYSHIELD_LOCAL_REDIS_PORT", "51563"))
 HTTP_PORT = int(os.environ.get("SKYSHIELD_LOCAL_HTTP_PORT", "8080"))
 GRPC_PORT = int(os.environ.get("SKYSHIELD_LOCAL_GRPC_PORT", "9090"))
 FRONTEND_PORT_FILE = DATA / "frontend-port"
+HTTPS_DIR = DATA / "https"
+HTTPS_ACCESS = HTTPS_DIR / "access.json"
 
 
 def saved_frontend_port():
@@ -54,9 +59,8 @@ FRONTEND_PORT = int(os.environ.get("SKYSHIELD_LOCAL_FRONTEND_PORT") or saved_fro
 LISTEN_HOST = "0.0.0.0"
 VERSION = "0.0.1-alpha.229"
 ENGINE_NAMES = ("subdomain_discovery", "port_scan", "website_discovery", "url_collection", "fingerprint_detection", "directory_scan", "screenshot", "nuclei_vulnerability")
-_children = {}
-_diagnostic_secrets = set()
-_local_http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+CHILDREN = {}
 
 
 def fail(message):
@@ -122,8 +126,69 @@ def prepare_directories():
             fail(f"密钥文件权限必须为 0600：{path}")
 
 
+def network_environment(source):
+    env = dict(source)
+    mode = env.get("SKYSHIELD_LOCAL_PROXY_MODE", "inherit").strip().lower()
+    if mode not in ("inherit", "direct"):
+        fail("SKYSHIELD_LOCAL_PROXY_MODE 只支持 inherit（继承代理，默认）或 direct（直连）")
+    if mode == "direct":
+        for key in PROXY_KEYS:
+            env.pop(key, None)
+    # Both spellings are used by our Go, Python and Node subprocesses. Keep
+    # existing exclusions and always bypass proxies for local service traffic.
+    bypass = []
+    for value in (env.get("NO_PROXY", ""), env.get("no_proxy", ""), "localhost,127.0.0.1,::1"):
+        for host in value.split(","):
+            host = host.strip()
+            if host and host not in bypass:
+                bypass.append(host)
+    env["NO_PROXY"] = env["no_proxy"] = ",".join(bypass)
+    return env
+
+
+def check_local_proxies(env):
+    if "*" in {item.strip() for key in ("NO_PROXY", "no_proxy") for item in env.get(key, "").split(",")}:
+        return
+    checked = set()
+    for key in PROXY_KEYS:
+        value = env.get(key, "").strip()
+        if not value:
+            continue
+        try:
+            proxy = urllib.parse.urlsplit(value if "://" in value else "http://" + value)
+            host = proxy.hostname
+            port = proxy.port
+            if port is None:
+                port = {"http": 80, "https": 443, "socks4": 1080, "socks4a": 1080, "socks5": 1080, "socks5h": 1080}.get(proxy.scheme)
+        except ValueError:
+            fail(f"环境代理 {key} 格式无效，请检查其地址和端口")
+        if not host or not port:
+            fail(f"环境代理 {key} 格式无效，请使用 http(s)://主机:端口 或 socks5://主机:端口")
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = host.lower() == "localhost"
+        # A closed local desktop proxy is a common cold-start failure. Do not
+        # probe remote proxies or silently change the user's network policy.
+        if not loopback or (host, port) in checked:
+            continue
+        checked.add((host, port))
+        try:
+            with socket.create_connection((host, port), timeout=1):
+                pass
+        except OSError:
+            address = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+            fail(f"环境代理 {key} 指向 {address}，但该本机代理无法连接。请先启动代理后重试；"
+                 "如需直连，可执行 SKYSHIELD_LOCAL_PROXY_MODE=direct ./local-start.sh（仅作用于本次新启动的进程）")
+
+
 def environment():
-    env = os.environ.copy()
+    env = network_environment(os.environ)
+    # Persist a local listener override across run/restart while allowing an
+    # explicitly supplied environment variable to take precedence.
+    oast_listen_file = DATA / "oast-http-listen"
+    if "OAST_HTTP_LISTEN" not in env and oast_listen_file.is_file():
+        env["OAST_HTTP_LISTEN"] = oast_listen_file.read_text().strip()
     env.update({
         "DB_HOST": "127.0.0.1", "DB_PORT": str(PG_PORT), "DB_USER": "postgres", "DB_NAME": DB_NAME,
         "DB_PASSWORD_FILE": str(SECRETS / "db_password"), "DB_SSLMODE": "disable", "DB_TIMEZONE": "UTC",
@@ -157,10 +222,6 @@ def process_start(pid):
         return None
 
 
-def boot_id():
-    return pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-
-
 def read_state():
     try:
         return json.loads(STATE.read_text())
@@ -176,19 +237,69 @@ def write_state(state):
 
 
 def alive(entry):
-    return bool(entry and entry.get("start")
-                and (not entry.get("boot_id") or entry["boot_id"] == boot_id())
-                and process_start(entry.get("pid", 0)) == entry["start"])
+    return bool(entry and entry.get("start") and process_start(entry.get("pid", 0)) == entry["start"])
 
 
-def record(state, name, pid, owned=True, log_offset=None, log_inode=None):
-    entry = {"pid": pid, "name": name, "log_offset": log_offset, "log_inode": log_inode}
+def record(state, name, pid, owned=True, *, log_offset=None):
     start = process_start(pid)
     if not start:
-        fail(startup_failure(name, entry, immediate=True))
-    entry.update(start=start, owned=owned, boot_id=boot_id())
-    state[name] = entry
+        service_failure(name, f"{name} 启动后立即退出", {"pid": pid, "log_offset": log_offset or 0})
+    state[name] = {"pid": pid, "start": start, "owned": owned}
+    if log_offset is not None:
+        state[name]["log_offset"] = log_offset
     write_state(state)
+
+
+def redact_diagnostic(text):
+    # Startup errors can contain proxy URLs or database connection strings.
+    text = re.sub(r"(?i)\b((?:https?|socks[45]h?)://)[^\s/@]+@", r"\1***@", text)
+    for name in ("db_password", "jwt_secret", "ai_encryption_key"):
+        try:
+            value = (SECRETS / name).read_text().strip()
+        except OSError:
+            continue
+        if value:
+            text = text.replace(value, "***")
+    for key in ("DB_PASSWORD", "PGPASSWORD", "JWT_SECRET", "TIANQIONG_AI_ENCRYPTION_KEY"):
+        if os.environ.get(key):
+            text = text.replace(os.environ[key], "***")
+    return text
+
+
+def service_failure(name, message, entry=None):
+    if not name:
+        fail(f"{message}，请查看 {LOGS}")
+    child = CHILDREN.get(name)
+    if child is not None and entry and child.pid == entry.get("pid"):
+        code = child.poll()
+        if code is not None:
+            message += f"（退出码 {code}）"
+    path = LOGS / f"local-{name}.log"
+    details = ""
+    try:
+        with path.open("rb") as log:
+            end = log.seek(0, os.SEEK_END)
+            offset = (entry or {}).get("log_offset", 0)
+            offset = offset if 0 <= offset <= end else 0
+            log.seek(max(offset, end - 8192))
+            details = log.read(8192).decode("utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    message += f"，日志：{path}"
+    if details:
+        lines = []
+        for line in details.splitlines()[-12:]:
+            try:
+                event = json.loads(line)
+                if isinstance(event, dict) and "msg" in event:
+                    line = f"{event.get('timestamp', '')} [{event.get('level', 'log')}] {event['msg']}"
+                    if event.get("error"):
+                        line += f"：{event['error']}"
+            except ValueError:
+                pass
+            lines.append(line)
+        message += "\n最近启动日志：\n" + redact_diagnostic("\n".join(lines))
+    fail(message)
 
 
 def free_port(port, host="127.0.0.1"):
@@ -205,101 +316,28 @@ def free_port(port, host="127.0.0.1"):
 def spawn(state, name, args, env, cwd):
     if alive(state.get(name)):
         return
-    remember_diagnostic_secrets(env)
     with (LOGS / f"local-{name}.log").open("ab") as log:
-        offset, inode = log.tell(), os.fstat(log.fileno()).st_ino
+        offset = log.tell()
         process = subprocess.Popen([str(item) for item in args], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    _children[process.pid] = process
-    record(state, name, process.pid, log_offset=offset, log_inode=inode)
+    CHILDREN[name] = process
+    record(state, name, process.pid, log_offset=offset)
 
 
-def remember_diagnostic_secrets(env):
-    for key, value in env.items():
-        if any(word in key.upper() for word in ("PASSWORD", "SECRET", "TOKEN", "API_KEY")) and not key.endswith("_FILE") and len(value) >= 4:
-            _diagnostic_secrets.add(value)
-    for name in ("db_password", "jwt_secret", "ai_encryption_key"):
-        try:
-            path = SECRETS / name
-            if path.is_file() and not path.is_symlink() and path.stat().st_size <= 16384:
-                value = path.read_text().strip()
-                if value:
-                    _diagnostic_secrets.add(value)
-        except (OSError, UnicodeError):
-            pass
-
-
-def redact_diagnostic(value):
-    for secret in sorted(_diagnostic_secrets, key=len, reverse=True):
-        value = value.replace(secret, "[REDACTED]")
-    value = re.sub(r"(?i)([a-z][a-z0-9+.-]*)://[^\s/]+@", r"\1://[REDACTED]@", value)
-    value = re.sub(r"(?i)((?:api_key|access_token|token|password|secret)=)[^&\s]+", r"\1[REDACTED]", value)
-    return value[:1600]
-
-
-def startup_failure(description, entry, *, immediate=False):
-    message = f"{description} 启动后{'立即' if immediate else ''}退出"
-    child = _children.get(entry.get("pid"))
-    code = child.poll() if child is not None else None
-    if code is not None:
-        if code < 0:
-            try:
-                message += f"（信号 {signal.Signals(-code).name}）"
-            except ValueError:
-                message += f"（退出码 {code}）"
-        else:
-            message += f"（退出码 {code}）"
-    name = entry.get("name")
-    if name not in {"server", "frontend", "agent", "redis", "postgres"}:
-        return message + f"，请查看 {LOGS}"
-    path = LOGS / f"local-{name}.log"
-    message += f"，日志：{path}"
-    offset = entry.get("log_offset")
-    if offset is None:
-        return message
-    try:
-        with path.open("rb") as log:
-            info = os.fstat(log.fileno())
-            if info.st_ino != entry.get("log_inode") or info.st_size < offset:
-                return message
-            log.seek(max(offset, info.st_size - 32768))
-            lines = log.read(32768).decode(errors="replace").splitlines()
-    except OSError:
-        return message
-    errors, fatal = [], []
-    for line in lines:
-        try:
-            item = json.loads(line)
-        except (ValueError, TypeError):
-            if line.startswith(("panic:", "fatal error:", "Failed to load config:", "Error:")):
-                fatal.append(line)
-            continue
-        if not isinstance(item, dict) or item.get("level") not in ("fatal", "panic", "error"):
-            continue
-        detail = "；".join(str(item[key]) for key in ("msg", "error") if item.get(key))
-        (fatal if item.get("level") in ("fatal", "panic") else errors).append(detail)
-    if fatal or errors:
-        message += "\n本次启动原因：" + redact_diagnostic((fatal or errors)[-1])
-    return message
-
-
-def wait_for(predicate, description, timeout=45, process=None):
+def wait_for(predicate, description, timeout=45, process=None, *, service=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process is not None and not alive(process):
-            fail(startup_failure(description, process))
-        if predicate():
-            if process is not None and not alive(process):
-                fail(startup_failure(description, process))
+            service_failure(service, f"{description} 启动后退出", process)
+        if predicate() and (process is None or alive(process)):
             return
-        if process is not None and not alive(process):
-            fail(startup_failure(description, process))
         time.sleep(0.5)
-    fail(f"等待 {description} 超时，请查看 {LOGS}")
+    service_failure(service, f"等待 {description} 超时（{timeout} 秒）", process)
 
 
 def http_ready(port, path):
     try:
-        with _local_http.open(f"http://127.0.0.1:{port}{path}", timeout=1) as response:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}{path}", timeout=1) as response:
             return response.status < 400
     except (OSError, urllib.error.URLError):
         return False
@@ -367,6 +405,34 @@ def record_frontend_stage(stage):
     temporary.write_text(json.dumps({"stage": stage}) + "\n")
     temporary.chmod(0o600)
     temporary.replace(FRONTEND_BUILD)
+
+
+def prune_frontend_stages(previous):
+    """Keep the active build, its rollback build and any live preview builds."""
+    frontend = ROOT / "frontend"
+    current = active_frontend_stage()
+    if not current:
+        return
+    keep = {current, previous}
+    for process in pathlib.Path("/proc").glob("[0-9]*"):
+        try:
+            if (process / "cwd").resolve() != frontend:
+                continue
+            for item in (process / "environ").read_bytes().split(b"\0"):
+                if item.startswith(b"SKYSHIELD_NEXT_STAGE_DIR="):
+                    keep.add(os.fsdecode(item.partition(b"=")[2]))
+        except OSError:
+            continue
+    for path in frontend.glob(".next-skyshield-stage-*"):
+        if path.name in keep or path.is_symlink() or not path.is_dir():
+            continue
+        if not re.fullmatch(r"\.next-skyshield-stage-[A-Za-z0-9-]+", path.name):
+            continue
+        try:
+            shutil.rmtree(path)
+            (frontend / ("tsconfig." + path.name + ".json")).unlink(missing_ok=True)
+        except OSError:
+            print(f"旧前端构建清理未完成：{path.name}；当前服务继续运行", file=sys.stderr)
 
 
 def frontend_needs_build():
@@ -582,97 +648,23 @@ def stop_managed(state, name):
     write_state(state)
 
 
-def reconcile_postgres_pid(state):
-    """Verify the postmaster identity before trusting or archiving its locks."""
-    pid_file = PGDATA / "postmaster.pid"
-    if not pid_file.exists():
-        return None
-    if pid_file.is_symlink() or not pid_file.is_file():
-        fail(f"PostgreSQL PID 文件无效：{pid_file}")
-    original = pid_file.read_bytes()
-    fields = original.decode().splitlines()
-    try:
-        pid, started, port = int(fields[0]), int(fields[2]), int(fields[3])
-        if pid <= 0 or started <= 0 or not 1 <= port <= 65535 or pathlib.Path(fields[1]).resolve() != PGDATA.resolve():
-            raise ValueError("invalid postmaster identity")
-    except (ValueError, IndexError):
-        fail(f"PostgreSQL PID 文件格式或数据目录不匹配，不会自动清理：{pid_file}")
-    boot_time = next(int(line.split()[1]) for line in pathlib.Path("/proc/stat").read_text().splitlines() if line.startswith("btime "))
-    stale = started < boot_time or process_start(pid) is None
-    if not stale:
-        try:
-            executable_path = os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)")
-            args = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().decode().split("\0")
-        except FileNotFoundError:
-            stale = True
-        except OSError:
-            fail(f"无法核实 PostgreSQL PID {pid} 的身份，不会自动清理 PID 文件")
-        else:
-            stale = pathlib.Path(executable_path).name != "postgres"
-            if not stale:
-                try:
-                    process_data = pathlib.Path(args[args.index("-D") + 1]).resolve()
-                except (ValueError, IndexError):
-                    fail(f"无法核实 PostgreSQL PID {pid} 的数据目录，不会自动清理 PID 文件")
-                stale = process_data != PGDATA.resolve()
-    if not stale:
-        if port != PG_PORT:
-            fail(f"本地 PostgreSQL 已在端口 {port} 运行，与配置端口 {PG_PORT} 不一致；请使用原端口或先正常停止该实例")
-        return pid
-
-    # An unrelated process may now own the old PID. Never signal it, and do
-    # not remove locks if either the TCP port or the local socket is active.
-    for candidate_port in {port, PG_PORT}:
-        free_port(candidate_port)
-    socket_path = PGSOCKET / f".s.PGSQL.{port}"
-    with socket.socket(socket.AF_UNIX) as connection:
-        connection.settimeout(1)
-        try:
-            connection.connect(str(socket_path))
-        except (FileNotFoundError, ConnectionRefusedError):
-            pass
-        except OSError:
-            fail(f"无法确认 PostgreSQL socket 是否已停止，不会清理锁文件：{socket_path}")
-        else:
-            fail(f"PostgreSQL socket 仍在使用，不会清理锁文件：{socket_path}")
-    files = [(pid_file, original)]
-    socket_lock = PGSOCKET / f".s.PGSQL.{port}.lock"
-    if socket_lock.exists():
-        if socket_lock.is_symlink() or not socket_lock.is_file():
-            fail(f"PostgreSQL socket 锁文件无效：{socket_lock}")
-        contents = socket_lock.read_bytes()
-        if contents.decode().splitlines()[:3] != fields[:3]:
-            fail(f"PostgreSQL socket 锁与 PID 文件不匹配，不会自动清理：{socket_lock}")
-        files.append((socket_lock, contents))
-    if any(path.read_bytes() != contents for path, contents in files):
-        fail("PostgreSQL 锁文件已变化，请等待当前启动操作结束")
-    archive = LOGS / ("postgres-stale-" + uuid.uuid4().hex)
-    archive.mkdir(mode=0o700)
-    for path, _ in files:
-        path.replace(archive / path.name)
-    state.pop("postgres", None)
-    write_state(state)
-    print(f"已归档失效的 PostgreSQL 进程锁（旧 PID {pid}）：{archive}", flush=True)
-    return None
-
-
 def postgres_start(state, env):
     pgctl = pg_binary("pg_ctl")
     initdb = pg_binary("initdb")
     if not (PGDATA / "PG_VERSION").exists():
         PGDATA.mkdir(parents=True, exist_ok=True, mode=0o700)
         call([initdb, "-D", PGDATA, "-U", "postgres", "--auth-local=trust", "--auth-host=scram-sha-256", "--pwfile=" + str(SECRETS / "db_password"), "--no-instructions"], env=env)
-    pid = reconcile_postgres_pid(state)
-    if pid is None:
+    if subprocess.run([pgctl, "-D", str(PGDATA), "status"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
         free_port(PG_PORT)
         options = f"-h 127.0.0.1 -p {PG_PORT} -k {shlex.quote(str(PGSOCKET))}"
         call([pgctl, "-D", PGDATA, "-l", LOGS / "local-postgres.log", "-o", options, "-w", "start"], env=env)
         pid = int((PGDATA / "postmaster.pid").read_text().splitlines()[0])
         record(state, "postgres", pid)
-    elif state.get("postgres", {}).get("pid") != pid or not alive(state.get("postgres")):
+    elif not alive(state.get("postgres")):
+        pid = int((PGDATA / "postmaster.pid").read_text().splitlines()[0])
         record(state, "postgres", pid, owned=False)
     ready = pg_binary("pg_isready")
-    wait_for(lambda: subprocess.run([ready, "-h", "127.0.0.1", "-p", str(PG_PORT), "-U", "postgres", "-d", "postgres", "-t", "1"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0, "PostgreSQL", process=state.get("postgres"))
+    wait_for(lambda: subprocess.run([ready, "-h", "127.0.0.1", "-p", str(PG_PORT), "-U", "postgres"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0, "PostgreSQL", process=state.get("postgres"), service="postgres")
     psql = pg_binary("psql")
     present = call([psql, "-X", "-h", "127.0.0.1", "-p", PG_PORT, "-U", "postgres", "-d", "postgres", "-Atc", f"SELECT 1 FROM pg_database WHERE datname='{DB_NAME}'"], env=env, capture=True)
     if present != "1":
@@ -692,7 +684,8 @@ def agent_args():
 def agent_environment():
     allowed = ("PATH", "LANG", "LC_ALL", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
                "http_proxy", "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "CHROME_PATH")
-    return {key: os.environ[key] for key in allowed if key in os.environ}
+    env = network_environment(os.environ)
+    return {key: env[key] for key in allowed if key in env}
 
 
 def update_local_engines(env, *, no_build):
@@ -755,8 +748,9 @@ def run_existing(args):
 
 def restart_existing(args):
     check_existing_runtime(args)
+    check_local_proxies(environment())
     state = read_state()
-    for name in ("agent", "frontend", "server", "redis"):
+    for name in ("agent", "https", "frontend", "server", "redis"):
         if alive(state.get(name)) and not state[name].get("owned"):
             fail(f"{name} 由其他方式启动，请先由原启动方式停止")
     check_frontend_binding(state, restarting=True)
@@ -791,6 +785,8 @@ def start(args):
     state = read_state()
     check_frontend_binding(state)
     env = environment()
+    if not args.no_build or not alive(state.get("server")) or (not args.ui_only and not alive(state.get("agent"))):
+        check_local_proxies(env)
     previous_frontend_stage = active_frontend_stage()
     staged_frontend = None
     frontend_was_running = alive(state.get("frontend"))
@@ -823,7 +819,7 @@ def start(args):
     if not alive(state.get("redis")):
         free_port(REDIS_PORT)
         spawn(state, "redis", [executable("redis-server"), "--bind", "127.0.0.1", "--port", REDIS_PORT, "--dir", DATA / "redis", "--appendonly", "yes"], env, ROOT)
-    wait_for(lambda: redis_ready(REDIS_PORT), "Redis", process=state.get("redis"))
+    wait_for(lambda: redis_ready(REDIS_PORT), "Redis", process=state.get("redis"), service="redis")
     server = BIN / "skyshield-server"
     call([server, "migrate", "up"], cwd=ROOT / "server", env=env)
     if query(env, "SELECT count(*) FROM engine") == "0":
@@ -840,7 +836,7 @@ def start(args):
             env["SKYSHIELD_BUILD_REVISION"] = json.loads(revision_file.read_text()).get("revision", "")
         free_port(HTTP_PORT, LISTEN_HOST); free_port(GRPC_PORT, LISTEN_HOST)
         spawn(state, "server", [server], env, ROOT / "server")
-    wait_for(lambda: http_ready(HTTP_PORT, "/healthChecks/readiness"), "Server", process=state.get("server"))
+    wait_for(lambda: http_ready(HTTP_PORT, "/healthChecks/readiness"), "Server", process=state.get("server"), service="server")
     if staged_frontend and frontend_was_running:
         stop_managed(state, "frontend")
     if not alive(state.get("frontend")):
@@ -848,7 +844,7 @@ def start(args):
         frontend_args = [ROOT / "frontend/node_modules/.bin/next", "start", "--hostname", LISTEN_HOST, "--port", FRONTEND_PORT]
         try:
             spawn(state, "frontend", frontend_args, frontend_environment(env, staged_frontend or previous_frontend_stage), ROOT / "frontend")
-            wait_for(lambda: http_ready(FRONTEND_PORT, "/"), "前端", process=state.get("frontend"))
+            wait_for(lambda: http_ready(FRONTEND_PORT, "/"), "前端", process=state.get("frontend"), service="frontend")
             if staged_frontend:
                 record_frontend_stage(staged_frontend)
         except Exception:
@@ -856,14 +852,17 @@ def start(args):
                 stop_managed(state, "frontend")
                 free_port(FRONTEND_PORT, LISTEN_HOST)
                 spawn(state, "frontend", frontend_args, frontend_environment(env, previous_frontend_stage), ROOT / "frontend")
-                wait_for(lambda: http_ready(FRONTEND_PORT, "/"), "恢复原前端", process=state.get("frontend"))
+                wait_for(lambda: http_ready(FRONTEND_PORT, "/"), "恢复原前端", process=state.get("frontend"), service="frontend")
             raise
     else:
-        wait_for(lambda: http_ready(FRONTEND_PORT, "/"), "前端", process=state.get("frontend"))
+        wait_for(lambda: http_ready(FRONTEND_PORT, "/"), "前端", process=state.get("frontend"), service="frontend")
     port_marker = FRONTEND_PORT_FILE.with_suffix(".tmp")
     port_marker.write_text(str(FRONTEND_PORT) + "\n")
     port_marker.replace(FRONTEND_PORT_FILE)
+    start_https(state, env)
     if args.ui_only:
+        if staged_frontend:
+            prune_frontend_stages(previous_frontend_stage)
         print(f"本地界面已启动：监听 {LISTEN_HOST}:{FRONTEND_PORT}，本机访问 http://127.0.0.1:{FRONTEND_PORT}，其他设备访问 http://<服务器IP>:{FRONTEND_PORT}（本次不启动扫描 Agent）")
         return
     check = subprocess.run([str(value) for value in agent_args() + ["--check"]], env=env)
@@ -877,13 +876,15 @@ def start(args):
     if not alive(state.get("agent")):
         spawn(state, "agent", agent_args(), agent_environment(), ROOT)
     identity = env["TIANQIONG_LOCAL_AGENT_INSTANCE_ID"].replace("'", "''")
-    wait_for(lambda: query(env, f"SELECT count(*) FROM agent a JOIN agent_runtime_status r ON r.agent_id=a.id WHERE a.instance_id='{identity}' AND a.status='online' AND r.last_heartbeat > now() - interval '1 minute'") == "1", "本地扫描 Agent", process=state.get("agent"))
+    wait_for(lambda: query(env, f"SELECT count(*) FROM agent a JOIN agent_runtime_status r ON r.agent_id=a.id WHERE a.instance_id='{identity}' AND a.status='online' AND r.last_heartbeat > now() - interval '1 minute'") == "1", "本地扫描 Agent", process=state.get("agent"), service="agent")
+    if staged_frontend:
+        prune_frontend_stages(previous_frontend_stage)
     print(f"单机模式已启动：监听 {LISTEN_HOST}:{FRONTEND_PORT}，本机访问 http://127.0.0.1:{FRONTEND_PORT}，其他设备访问 http://<服务器IP>:{FRONTEND_PORT}")
 
 
 def stop(_args):
     state = read_state()
-    for name in ("agent", "frontend", "server", "redis"):
+    for name in ("agent", "https", "frontend", "server", "redis"):
         entry = state.get(name)
         if alive(entry) and not entry.get("owned"):
             state.pop(name, None); write_state(state)
@@ -899,9 +900,101 @@ def stop(_args):
 
 def status(_args):
     state = read_state()
-    for name in ("postgres", "redis", "server", "frontend", "agent"):
+    for name in ("postgres", "redis", "server", "frontend", "https", "agent"):
         entry = state.get(name)
         print(f"{name}: {'运行中' if alive(entry) else '未运行'}" + (f" (pid {entry['pid']})" if alive(entry) else ""))
+    if HTTPS_ACCESS.is_file():
+        print("HTTPS 入口：" + json.loads(HTTPS_ACCESS.read_text())["httpsOrigin"])
+
+
+def https_ready(port):
+    try:
+        context = ssl.create_default_context(cafile=str(HTTPS_DIR / "ca.crt"))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+        with opener.open(f"https://127.0.0.1:{port}/", timeout=2) as response:
+            return response.status < 400
+    except (OSError, urllib.error.URLError):
+        return False
+
+
+def start_https(state, env):
+    if not HTTPS_ACCESS.is_file():
+        return
+    access = json.loads(HTTPS_ACCESS.read_text())
+    port = urllib.parse.urlsplit(access["httpsOrigin"]).port or 443
+    if not alive(state.get("https")):
+        binary = BIN / "skyshield-local-https"
+        if not binary.is_file():
+            fail("HTTPS 程序未构建，请执行 ./local.sh https --host <服务器IP或域名>")
+        free_port(port, LISTEN_HOST)
+        spawn(state, "https", [binary, "--listen", f"{LISTEN_HOST}:{port}", "--upstream", f"http://127.0.0.1:{FRONTEND_PORT}",
+                              "--cert", HTTPS_DIR / "server.crt", "--key", HTTPS_DIR / "server.key"], env, ROOT)
+    wait_for(lambda: https_ready(port), "HTTPS 入口", process=state.get("https"), service="https")
+    print(f"HTTPS 入口：{access['httpsOrigin']}；客户端需信任 {HTTPS_DIR / 'ca.crt'}")
+
+
+def configure_https(args):
+    host = args.host.strip().strip("[]")
+    try:
+        ipaddress.ip_address(host)
+        san = f"IP:{host}"
+    except ValueError:
+        if len(host) > 253 or not all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label) for label in host.split(".")):
+            fail("--host 必须是服务器 IP 或域名，不包含协议、端口和路径")
+        san = f"DNS:{host}"
+    if not 1024 <= args.port <= 65535 or args.port in {FRONTEND_PORT, HTTP_PORT, GRPC_PORT, PG_PORT, REDIS_PORT}:
+        fail("HTTPS 需要 1024 到 65535 内未使用的独立端口")
+    state = read_state()
+    if not alive(state.get("frontend")):
+        fail("请先启动本地前端，再配置 HTTPS")
+    if alive(state.get("https")) and not state["https"].get("owned"):
+        fail("HTTPS 由其他方式启动，请先由原启动方式停止")
+    origin = f"https://{'[' + host + ']' if ':' in host else host}:{args.port}"
+    previous = json.loads(HTTPS_ACCESS.read_text()) if HTTPS_ACCESS.is_file() else None
+    if not alive(state.get("https")) or not previous or (urllib.parse.urlsplit(previous["httpsOrigin"]).port or 443) != args.port:
+        free_port(args.port, LISTEN_HOST)
+    HTTPS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    env = environment()
+    binary = BIN / "skyshield-local-https"
+    temporary_binary = binary.with_suffix(".new")
+    build_env = env.copy()
+    build_env.update({"GOWORK": "off", "GO111MODULE": "off"})
+    call([go_binary(), "build", "-o", temporary_binary, ROOT / "tools/local-https/main.go"], env=build_env)
+    openssl = executable("openssl")
+    ca = HTTPS_DIR / "ca.crt"
+    ca_key = HTTPS_DIR / "ca.key"
+    if ca.exists() != ca_key.exists():
+        fail("本地 CA 文件不完整，请先恢复原 CA 文件")
+    with tempfile.TemporaryDirectory(prefix=".prepare-", dir=HTTPS_DIR) as workspace:
+        work = pathlib.Path(workspace)
+        def openssl_call(*values):
+            return call([openssl, *values], capture=True)
+        if not ca.exists():
+            openssl_call("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-subj", "/CN=SkyShield Local Recording CA",
+                         "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                         "-keyout", work / "ca.key", "-out", work / "ca.crt")
+            for name in ("ca.key", "ca.crt"):
+                (work / name).chmod(0o600)
+                (work / name).replace(HTTPS_DIR / name)
+        openssl_call("x509", "-in", ca, "-noout", "-checkend", "2592000")
+        openssl_call("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={host}", "-keyout", work / "server.key", "-out", work / "server.csr")
+        (work / "extensions").write_text(f"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName={san},DNS:localhost,IP:127.0.0.1,IP:::1\n")
+        openssl_call("x509", "-req", "-in", work / "server.csr", "-CA", ca, "-CAkey", ca_key, "-set_serial", f"0x{uuid.uuid4().hex}",
+                     "-days", "365", "-sha256", "-extfile", work / "extensions", "-out", work / "server.crt")
+        openssl_call("verify", "-CAfile", ca, work / "server.crt")
+        # All build and certificate checks happen before stopping the edge.
+        stop_managed(state, "https")
+        for name in ("server.crt", "server.key"):
+            (work / name).chmod(0o600)
+            (work / name).replace(HTTPS_DIR / name)
+    temporary_binary.replace(binary)
+    access = {"httpsOrigin": origin, "caCertificate": ca.read_text()}
+    access_tmp = HTTPS_ACCESS.with_suffix(".tmp")
+    access_tmp.write_text(json.dumps(access) + "\n")
+    access_tmp.chmod(0o600)
+    access_tmp.replace(HTTPS_ACCESS)
+    start_https(state, env)
+    print(openssl_call("x509", "-in", ca, "-noout", "-fingerprint", "-sha256"))
 
 
 def main():
@@ -920,6 +1013,10 @@ def main():
     restart_parser.set_defaults(function=restart_existing)
     sub.add_parser("stop").set_defaults(function=stop)
     sub.add_parser("status").set_defaults(function=status)
+    https_parser = sub.add_parser("https", help="为本地部署启用持久化 HTTPS 入口，不重启任务")
+    https_parser.add_argument("--host", required=True)
+    https_parser.add_argument("--port", type=int, default=3443)
+    https_parser.set_defaults(function=configure_https)
     args = parser.parse_args()
     try:
         DATA.mkdir(parents=True, exist_ok=True, mode=0o700)

@@ -173,7 +173,7 @@ func phaseSamples(report *Envelope, target Scope) []string {
 	return result
 }
 
-func (s *Service) phase(ctx context.Context, user int, execution, id, phase string, maxWeb int, progress func(string)) (phaseResult, error) {
+func (s *Service) phase(ctx context.Context, user int, execution, id, phase string, maxWeb int, progress func(string), selections ...PhaseWordlists) (phaseResult, error) {
 	result := phaseResult{RunID: id, Phase: phase, Samples: []string{}, AssetTypes: map[string]int{}}
 	if _, ok := phaseLabels[phase]; !ok || phase == "finish" {
 		return result, errors.New("采集阶段无效")
@@ -197,7 +197,18 @@ func (s *Service) phase(ctx context.Context, user int, execution, id, phase stri
 	}
 	var raw []byte
 	var coverage json.RawMessage
-	if resumed {
+	var selected PhaseWordlists
+	if len(selections) > 0 {
+		selected = selections[0]
+	}
+	if selected.Wordlist != "" && phase != "dns_brute" && phase != "web" || selected.Resolvers != "" && phase != "dns_brute" {
+		return result, errors.New("wordlist 仅用于 dns_brute/web，resolvers 仅用于 dns_brute")
+	}
+	if withWordlists, ok := executor.(WordlistPhaseExecutor); ok {
+		raw, coverage, err = withWordlists.ExecuteWordlistPhase(ctx, user, id, target, run.Mode, phase, maxWeb, resumed, selected, progress)
+	} else if selected != (PhaseWordlists{}) {
+		return result, errors.New("当前执行器不支持选择平台字典")
+	} else if resumed {
 		raw, coverage, err = executor.(ResumePhaseExecutor).ExecuteResumedPhase(ctx, user, id, target, run.Mode, phase, maxWeb, progress)
 	} else {
 		raw, coverage, err = executor.ExecutePhase(ctx, user, id, target, run.Mode, phase, maxWeb, progress)
@@ -323,23 +334,27 @@ func (s *Service) PhaseTools(user int) []tool.CoreTool {
 		},
 	})
 	step := tool.Build(tool.Spec{
-		Name: "run_info_gather_phase", Description: "只执行一个 info-gath 阶段并返回已保存的发现、覆盖和状态；你应阅读结果后决定下一步，可对失败阶段重试一次。普通模式端口阶段会复用已完成目标，只补扫未完成目标。模型中断后在原会话沿用已有 run_id 续接，不要重新创建采集或重复已完成阶段。passive 被动子域、organization 组织线索、dns_brute 字典枚举（仅 deep）、dns 解析、axfr 区域传送、cdn CDN/ASN、http 存活探测、ports 端口、web 深入 Web。依次优先考虑被动、DNS、HTTP，再按结果决定端口和 Web。仅使用已建立范围，关联线索不能扩展扫描范围。",
+		Name: "run_info_gather_phase", Description: "只执行一个 info-gath 阶段并返回已保存的发现、覆盖和状态；你应阅读结果后决定下一步，可对失败阶段重试一次。passive 被动子域、organization 组织线索、dns_brute 字典枚举（仅 deep）、dns 解析、axfr 区域传送、cdn CDN/ASN、http 存活探测、ports 端口、web 深入 Web。依次优先考虑被动、DNS、HTTP，再按结果决定端口和 Web。仅使用已建立范围，关联线索不能扩展扫描范围。",
 		Schema: map[string]any{"type": "object", "properties": map[string]any{
 			"run_id":        map[string]any{"type": "string", "description": "prepare_info_gather 返回的 run.id。"},
 			"phase":         map[string]any{"type": "string", "enum": []string{"passive", "organization", "dns_brute", "dns", "axfr", "cdn", "http", "ports", "web"}},
+			"wordlist":      map[string]any{"type": "string", "description": "dns_brute 的子域字典或 web 的目录字典，使用 list_agent_wordlists 返回的 wordlists/{id}；支持用户上传字典，省略使用系统默认。重试时传相同选择。"},
+			"resolvers":     map[string]any{"type": "string", "description": "仅 dns_brute：DNS 解析器字典 wordlists/{id}，省略使用系统默认。"},
 			"max_web_hosts": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "仅 web 阶段可设置，默认 5；根据用户要求和发现数量决定，最多 50。"},
 		}, "required": []string{"run_id", "phase"}, "additionalProperties": false},
 		ReadOnly: mutates, Concurrent: mutates, Permissions: allow,
 		Run: func(ctx context.Context, raw json.RawMessage, tc *tool.ToolContext) (tool.Result, error) {
 			var input struct {
-				ID     string `json:"run_id"`
-				Phase  string `json:"phase"`
-				MaxWeb int    `json:"max_web_hosts"`
+				ID        string `json:"run_id"`
+				Phase     string `json:"phase"`
+				MaxWeb    int    `json:"max_web_hosts"`
+				Wordlist  string `json:"wordlist"`
+				Resolvers string `json:"resolvers"`
 			}
 			if json.Unmarshal(raw, &input) != nil || tc == nil || tc.ToolUseID == "" {
 				return tool.Errorf("采集参数无效"), nil
 			}
-			value, err := s.phase(ctx, user, airuntime.ExecutionID(ctx), input.ID, input.Phase, input.MaxWeb, phaseProgress(tc))
+			value, err := s.phase(ctx, user, airuntime.ExecutionID(ctx), input.ID, input.Phase, input.MaxWeb, phaseProgress(tc), PhaseWordlists{Wordlist: input.Wordlist, Resolvers: input.Resolvers})
 			return phaseToolResult(value, err), nil
 		},
 	})

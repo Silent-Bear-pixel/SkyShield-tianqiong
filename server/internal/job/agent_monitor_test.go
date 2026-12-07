@@ -3,7 +3,9 @@ package job
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	agentdomain "github.com/yyhuni/lunafox/server/internal/modules/agent/domain"
@@ -13,10 +15,12 @@ import (
 )
 
 type fakeAgentRepo struct {
+	mu                 sync.Mutex
 	agents             []*agentdomain.Agent
 	sessions           []agentdomain.AgentRuntimeSession
 	updated            []int
 	markOfflineResults []bool
+	staleQueryCutoffs  []time.Time
 }
 
 func (f *fakeAgentRepo) Create(ctx context.Context, agent *agentdomain.Agent) error {
@@ -40,10 +44,15 @@ func (f *fakeAgentRepo) ListFilterOptions(ctx context.Context, field string) ([]
 }
 
 func (f *fakeAgentRepo) FindStaleOnline(ctx context.Context, before time.Time) ([]*agentdomain.Agent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.staleQueryCutoffs = append(f.staleQueryCutoffs, before)
 	return f.agents, nil
 }
 
 func (f *fakeAgentRepo) FindOnlineRuntimeSessions(ctx context.Context) ([]agentdomain.AgentRuntimeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.sessions, nil
 }
 
@@ -52,11 +61,15 @@ func (f *fakeAgentRepo) Update(ctx context.Context, agent *agentdomain.Agent) er
 }
 
 func (f *fakeAgentRepo) UpdateStatus(ctx context.Context, id int, status string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.updated = append(f.updated, id)
 	return nil
 }
 
 func (f *fakeAgentRepo) MarkOfflineFromOnline(ctx context.Context, id int) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	transitioned := true
 	if len(f.markOfflineResults) > 0 {
 		transitioned = f.markOfflineResults[0]
@@ -77,6 +90,7 @@ func (f *fakeAgentRepo) Delete(ctx context.Context, id int) error {
 }
 
 type fakeScanTaskLeaseRecovery struct {
+	mu                  sync.Mutex
 	recovered           []int
 	recoveredScanIDs    []int
 	recoveredSessions   []recoveredSessionCall
@@ -93,16 +107,22 @@ type recoveredSessionCall struct {
 }
 
 func (f *fakeScanTaskLeaseRecovery) FailTasksForOfflineAgent(ctx context.Context, agentID int) ([]int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.recovered = append(f.recovered, agentID)
 	return f.recoveredScanIDs, nil
 }
 
 func (f *fakeScanTaskLeaseRecovery) FailTasksForSupersededAgentSession(ctx context.Context, agentID int, currentSessionEpoch int64) ([]int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.recoveredSessions = append(f.recoveredSessions, recoveredSessionCall{agentID: agentID, currentSessionEpoch: currentSessionEpoch})
 	return f.recoveredSessionIDs, nil
 }
 
 func (f *fakeScanTaskLeaseRecovery) RecalculateScanStatus(ctx context.Context, scanID int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.recalculatedScanID = append(f.recalculatedScanID, scanID)
 	if len(f.recalculateErrs) > 0 {
 		err := f.recalculateErrs[0]
@@ -113,8 +133,127 @@ func (f *fakeScanTaskLeaseRecovery) RecalculateScanStatus(ctx context.Context, s
 }
 
 func (f *fakeScanTaskLeaseRecovery) ReconcilePersistedTerminalTasks(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.terminalReconciles++
 	return f.terminalErr
+}
+
+func assertMonitorState(agentRepo *fakeAgentRepo, recovery *fakeScanTaskLeaseRecovery, check func()) {
+	agentRepo.mu.Lock()
+	defer agentRepo.mu.Unlock()
+	recovery.mu.Lock()
+	defer recovery.mu.Unlock()
+	check()
+}
+
+func TestAgentMonitorRunWaitsForStartupReconnectsBeforeOfflineRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		startedAt := time.Now()
+		oldHeartbeat := startedAt.Add(-time.Hour)
+		agentRepo := &fakeAgentRepo{
+			agents:   []*agentdomain.Agent{{ID: 7, LastHeartbeat: &oldHeartbeat}},
+			sessions: []agentdomain.AgentRuntimeSession{{AgentID: 8, SessionEpoch: 3}},
+		}
+		recovery := &fakeScanTaskLeaseRecovery{recoveredScanIDs: []int{101}}
+		monitor := NewAgentMonitor(agentRepo, recovery, recovery, time.Minute, 2*time.Minute)
+		go monitor.Run(ctx)
+		synctest.Wait()
+
+		assertMonitorState(agentRepo, recovery, func() {
+			if len(agentRepo.staleQueryCutoffs) != 0 || len(agentRepo.updated) != 0 || len(recovery.recovered) != 0 {
+				t.Fatal("startup recovered an agent using a heartbeat from before Server downtime")
+			}
+			if recovery.terminalReconciles != 2 || len(recovery.recoveredSessions) != 1 {
+				t.Fatalf("startup grace blocked independent task reconciliation: terminal=%d sessions=%v", recovery.terminalReconciles, recovery.recoveredSessions)
+			}
+		})
+
+		time.Sleep(2*time.Minute - time.Second)
+		synctest.Wait()
+		assertMonitorState(agentRepo, recovery, func() {
+			if len(agentRepo.staleQueryCutoffs) != 0 || len(recovery.recovered) != 0 {
+				t.Fatal("offline recovery ran before the complete reconnect window elapsed")
+			}
+			if recovery.terminalReconciles != 4 || len(recovery.recoveredSessions) != 2 {
+				t.Fatal("independent task reconciliation stopped during startup grace")
+			}
+		})
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assertMonitorState(agentRepo, recovery, func() {
+			if len(agentRepo.staleQueryCutoffs) != 1 || !agentRepo.staleQueryCutoffs[0].Equal(startedAt) {
+				t.Fatalf("unexpected heartbeat cutoff after startup grace: %v", agentRepo.staleQueryCutoffs)
+			}
+			if len(agentRepo.updated) != 1 || agentRepo.updated[0] != 7 || len(recovery.recovered) != 1 {
+				t.Fatalf("agent that never reconnected was not recovered after grace: offline=%v recovered=%v", agentRepo.updated, recovery.recovered)
+			}
+			if len(recovery.recalculatedScanID) != 1 || recovery.recalculatedScanID[0] != 101 {
+				t.Fatalf("offline scan was not reconciled: %v", recovery.recalculatedScanID)
+			}
+		})
+	})
+}
+
+func TestAgentMonitorRunDoesNotRecoverAgentThatReconnectsDuringStartup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		oldHeartbeat := time.Now().Add(-time.Hour)
+		agentRepo := &fakeAgentRepo{agents: []*agentdomain.Agent{{ID: 7, LastHeartbeat: &oldHeartbeat}}}
+		recovery := &fakeScanTaskLeaseRecovery{}
+		monitor := NewAgentMonitor(agentRepo, recovery, recovery, time.Minute, 2*time.Minute)
+		go monitor.Run(ctx)
+		synctest.Wait()
+
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		// A successful reconnect refreshes the persisted heartbeat, so the
+		// repository's next stale-agent query no longer returns this agent.
+		agentRepo.mu.Lock()
+		agentRepo.agents = nil
+		agentRepo.mu.Unlock()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		assertMonitorState(agentRepo, recovery, func() {
+			if len(agentRepo.staleQueryCutoffs) != 1 {
+				t.Fatalf("expected a fresh query after grace, got %d", len(agentRepo.staleQueryCutoffs))
+			}
+			if len(agentRepo.updated) != 0 || len(recovery.recovered) != 0 {
+				t.Fatalf("reconnected agent was marked offline or lost its tasks: offline=%v recovered=%v", agentRepo.updated, recovery.recovered)
+			}
+		})
+	})
+}
+
+func TestAgentMonitorRunCancelsDuringStartupGrace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		agentRepo := &fakeAgentRepo{agents: []*agentdomain.Agent{{ID: 7}}}
+		recovery := &fakeScanTaskLeaseRecovery{}
+		monitor := NewAgentMonitor(agentRepo, recovery, recovery, time.Minute, 2*time.Minute)
+		stopped := make(chan struct{})
+		startedAt := time.Now()
+		go func() {
+			monitor.Run(ctx)
+			close(stopped)
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case <-stopped:
+		default:
+			t.Fatal("monitor did not stop on cancellation during startup grace")
+		}
+		if !time.Now().Equal(startedAt) || len(agentRepo.staleQueryCutoffs) != 0 {
+			t.Fatal("cancellation waited for startup grace or ran offline detection")
+		}
+	})
 }
 
 func TestAgentMonitorMarksOfflineAndRecovers(t *testing.T) {

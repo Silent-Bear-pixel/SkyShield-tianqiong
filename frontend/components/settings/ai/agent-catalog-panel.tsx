@@ -41,7 +41,7 @@ type Draft = {
   defaultTaskTimeoutPrompt: string
 }
 
-const EMPTY_DRAFT: Draft = { key: "", name: "", description: "", systemPrompt: "", enabled: true, maxTurns: 0, runSeconds: 1200, llmProfileId: "", builtin: false, defaultPrompt: "", wrapupPrompt: "", wrapupMaxTurns: 0, taskTimeoutPrompt: "", taskTimeoutMaxTurns: 0, defaultWrapupPrompt: "", defaultWrapupMaxTurns: 10, defaultTaskTimeoutPrompt: "" }
+const EMPTY_DRAFT: Draft = { key: "", name: "", description: "", systemPrompt: "", enabled: true, maxTurns: 0, runSeconds: 0, llmProfileId: "", builtin: false, defaultPrompt: "", wrapupPrompt: "", wrapupMaxTurns: 0, taskTimeoutPrompt: "", taskTimeoutMaxTurns: 0, defaultWrapupPrompt: "", defaultWrapupMaxTurns: 0, defaultTaskTimeoutPrompt: "" }
 
 function promptVariables(key: string): string[] {
   const roleVars: Record<string, string[]> = {
@@ -90,7 +90,7 @@ export function AgentCatalogPanel() {
         taskTimeoutPrompt: detail.taskTimeoutPrompt ?? "",
         taskTimeoutMaxTurns: detail.taskTimeoutMaxTurns ?? 0,
         defaultWrapupPrompt: detail.defaultWrapupPrompt ?? "",
-        defaultWrapupMaxTurns: detail.defaultWrapupMaxTurns ?? 10,
+        defaultWrapupMaxTurns: detail.defaultWrapupMaxTurns ?? 0,
         defaultTaskTimeoutPrompt: detail.defaultTaskTimeoutPrompt ?? "",
       })
       setVersions([])

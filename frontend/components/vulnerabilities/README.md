@@ -40,3 +40,7 @@ Target、scan、global 和 website-scoped 漏洞列表只使用相邻 cursor 导
 - `VulnerabilitiesVerticalView` 的 loading 与 resolved 分支必须把同一组 `vulnerabilities-table-toolbar`、`vulnerabilities-rows`、`vulnerabilities-pagination` `loadingSlots` 传给 `VulnerabilitiesDataTable`；共享表格在两个阶段各渲染一次这些区域，不能额外包一套仿表格骨架。
 - `VulnerabilitiesDetailViewRouteFallback` 仅供目标/扫描详情 layout 自己的完整 shell loading 使用，不参与 Sidebar 软导航；它在同一个 sections owner 内驱动真实 `VulnerabilitiesDataTable` 的 `loading` 模式，不得引入独立仿表格文件或接回正常 query loading 主路径。
 - 目标详情调用该 fallback 时使用稳定的两行首帧合同，并由目标 page 相同的 gutter 包裹；不要依赖首个可见 shell fallback 尚未取得的目标摘要，也不能回退为固定六行。
+
+## 原始证据与复现
+
+原始证据独立展示，包括结构化内网观测、HTTP 请求/响应、脚本及代码证据。`rawOutput.evidence` 可以是字符串、引用数组或对象；不能仅接受字符串而静默丢弃对象。漏洞复现材料与现有重测入口继续保留。

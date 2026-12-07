@@ -44,3 +44,7 @@ func NewAIWorkbenchScheduleStoreAdapter(db *gorm.DB) aiapp.ScheduleStore {
 func NewAIWorkbenchChatMentionStoreAdapter(db *gorm.DB) aiapp.ChatMentionStore {
 	return airepo.NewChatMentionStore(db)
 }
+
+func NewResourceDeletionStore(db *gorm.DB) aiapp.ResourceDeletionStore {
+	return airepo.NewResourceDeletionStore(db)
+}

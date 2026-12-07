@@ -86,9 +86,21 @@ func (h *ConversationHandler) MessageDetail(c *gin.Context) {
 	httpdto.Success(c, gin.H{"detail": detail})
 }
 func (h *ConversationHandler) Delete(c *gin.Context) {
+	if h.Deletion != nil {
+		user, ok := conversationUser(c)
+		if !ok {
+			return
+		}
+		DeleteAIResource(c, h.Deletion, user, "conversation", c.Param("conversation"))
+		return
+	}
 	h.deleteConversations(c, []string{c.Param("conversation")})
 }
 func (h *ConversationHandler) BatchDelete(c *gin.Context) {
+	if h.Deletion != nil {
+		(&ResourceDeletionHandler{Service: h.Deletion}).Batch("conversation")(c)
+		return
+	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16*1024)
 	var input struct {
 		IDs []string `json:"ids"`

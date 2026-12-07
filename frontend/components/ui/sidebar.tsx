@@ -466,17 +466,21 @@ function SidebarGroup({ className, ...props }: React.ComponentProps<"div">) {
 function SidebarGroupLabel({
   className,
   render,
+  interactive = false,
   ...props
-}: React.ComponentProps<"div"> & { render?: React.ReactElement }) {
+}: React.ComponentProps<"div"> & { render?: React.ReactElement; interactive?: boolean }) {
   return (
     <PolymorphicSlot
-      defaultTagName="div"
+      defaultTagName={interactive ? "button" : "div"}
+      type={interactive ? "button" : undefined}
       render={render}
       data-slot="sidebar-group-label"
       data-sidebar="group-label"
       className={cn(
-        "pointer-events-none ring-sidebar-ring flex h-7 shrink-0 items-center overflow-hidden whitespace-nowrap px-3 outline-hidden transition-[opacity] duration-100 ease-[cubic-bezier(0.25,1,0.5,1)] motion-reduce:transition-none focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0",
-        textRole.helperText,
+        "ring-sidebar-ring flex shrink-0 items-center overflow-hidden whitespace-nowrap px-3 outline-hidden transition-[opacity] duration-100 ease-[cubic-bezier(0.25,1,0.5,1)] motion-reduce:transition-none focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0",
+        interactive
+          ? cn("h-8 w-full cursor-pointer gap-2 rounded-lg text-left hover:bg-sidebar-accent hover:text-sidebar-accent-foreground data-[panel-open]:[&>svg.ml-auto]:rotate-90 [&>span]:truncate", textRole.navLabel)
+          : cn("pointer-events-none h-7", textRole.helperText),
         "group-data-[collapsible=icon]:-mt-7 group-data-[collapsible=icon]:opacity-0 group-data-[collapsible=icon]:transition-none",
         className
       )}

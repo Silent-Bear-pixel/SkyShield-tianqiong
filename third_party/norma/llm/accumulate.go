@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"encoding/json"
 	"strings"
 )
 
@@ -85,7 +84,7 @@ func (a *Accumulator) flushThinking() {
 }
 
 // Message finalizes and returns the assembled assistant message. Partial tool
-// inputs are validated; malformed JSON falls back to "{}".
+// inputs are preserved as diagnostics when they are not valid JSON.
 func (a *Accumulator) Message() Message {
 	a.flushText()
 	a.flushThinking()
@@ -93,12 +92,10 @@ func (a *Accumulator) Message() Message {
 	out := make([]ContentBlock, len(a.blocks))
 	for i, b := range a.blocks {
 		if b.Type == BlockToolUse {
-			raw := strings.TrimSpace(a.toolInputs[ti].String())
+			raw := a.toolInputs[ti].String()
 			ti++
-			if raw == "" || !json.Valid([]byte(raw)) {
-				raw = "{}"
-			}
-			b.Input = json.RawMessage(raw)
+			b.Input = []byte(raw)
+			b = b.NormalizeToolInput()
 		}
 		out[i] = b
 	}

@@ -50,6 +50,8 @@ const nextConfig: NextConfig = {
 
   // Optimize package imports to reduce bundle size and improve performance
   experimental: {
+    // Local /v1 rewrites also carry streamed firmware uploads (up to 2 GiB).
+    proxyTimeout: 30 * 60 * 1000,
     // Keep local single-machine production builds within development hosts'
     // memory budget; container builds retain their existing worker settings.
     ...(process.env.TIANQIONG_LOCAL_MODE === "true" ? { cpus: 2 } : {}),
@@ -108,6 +110,7 @@ const nextConfig: NextConfig = {
       throw new Error('API_PORT must be a valid TCP port');
     }
     return [
+      { source: '/v1/firmwareProjects/:project/images', destination: '/api/firmware-upload/:project' },
       { source: '/mcp', destination: `http://${apiHost}:${apiPort}/mcp/clients` },
       { source: '/oast/:path*', destination: `http://${apiHost}:${apiPort}/oast/:path*` },
       // Proxy the versioned backend API during local Next.js development.

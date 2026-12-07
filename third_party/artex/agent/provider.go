@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	"io"
 	"log"
 	"net/http"
@@ -372,6 +373,8 @@ type quotaAwareTransport struct {
 }
 
 func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header = httpclient.DefaultHeaders(req.Header)
 	// Custom session-id header: name is user-configured, value is THIS run's
 	// session id (norma stashes it on the context via transcript.WithSessionID).
 	// Stable across a session's turns and distinct across sessions — exactly what
@@ -440,7 +443,7 @@ func requestBodySnapshot(req *http.Request, limit int) string {
 }
 
 func quotaAwareHTTPClient(proxy, sessionHeaderKey string) (*http.Client, error) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := httpclient.CloneDefaultTransport()
 	transport.ResponseHeaderTimeout = 120 * time.Second
 	proxy = strings.TrimSpace(proxy)
 	if proxy == "" {

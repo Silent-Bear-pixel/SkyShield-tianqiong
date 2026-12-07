@@ -19,6 +19,10 @@ type retestApplication interface {
 }
 
 func retestError(c *gin.Context, err error) {
+	if errors.Is(err, aiapp.ErrStaticAuditRetest) {
+		httpdto.Conflict(c, err.Error())
+		return
+	}
 	if errors.Is(err, aiapp.ErrRetestUnavailable) {
 		httpdto.Conflict(c, err.Error())
 		return

@@ -21,6 +21,10 @@ func TestBuildFFUFArgsMatchesCanonicalDefaultCommand(t *testing.T) {
 		"-mc", "200-299,301,302,307,401,403,405,500",
 		"-t", "10", "-rate", "0", "-p", "0.1-2.0", "-timeout", "10",
 	}
+	if len(args) < 2 || args[len(args)-2] != "-H" || !strings.HasPrefix(args[len(args)-1], "User-Agent: Mozilla/5.0") {
+		t.Fatal("missing default browser User-Agent")
+	}
+	want = append(want, args[len(args)-2:]...)
 	if !reflect.DeepEqual(args, want) {
 		t.Fatalf("FFUF args = %#v, want %#v", args, want)
 	}
@@ -47,6 +51,10 @@ func TestBuildFFUFArgsMapsOnlyEnabledConditionalControls(t *testing.T) {
 		"-t", "10", "-rate", "0", "-p", config.Delay, "-timeout", "10",
 		"-r", "-http2",
 	}
+	if len(args) < 2 || args[len(args)-2] != "-H" || !strings.HasPrefix(args[len(args)-1], "User-Agent: Mozilla/5.0") {
+		t.Fatal("missing default browser User-Agent")
+	}
+	want = append(want, args[len(args)-2:]...)
 	if !reflect.DeepEqual(args, want) {
 		t.Fatalf("conditional FFUF args = %#v, want %#v", args, want)
 	}
@@ -138,7 +146,7 @@ func TestBuildFFUFArgsHasClosedNegativeFlagSurface(t *testing.T) {
 		t.Fatalf("BuildFFUFArgs() error = %v", err)
 	}
 	forbidden := []string{
-		"-H", "-b", "-x", "-cc", "-ck", "-d", "-replay-proxy", "-request", "-request-proto",
+		"-b", "-x", "-cc", "-ck", "-d", "-replay-proxy", "-request", "-request-proto",
 		"-acc", "-acs", "-ack",
 		"-c", "-V", "-v", "-noninteractive", "-search",
 		"-ms", "-mw", "-ml", "-mt", "-mr", "-mmode",

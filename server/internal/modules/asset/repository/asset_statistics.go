@@ -53,7 +53,7 @@ func (r *AssetStatisticsRepository) GetCurrentAssetStatistics(ctx context.Contex
 		statistics = assetStatisticsFromRow(row)
 
 		var severityRows []vulnerabilitySeverityRow
-		if err := tx.Raw(`SELECT severity, COUNT(*) AS count FROM vulnerability GROUP BY severity`).Scan(&severityRows).Error; err != nil {
+		if err := tx.Raw(`SELECT severity, COUNT(*) AS count FROM vulnerability WHERE (workbench_kind IS NULL OR workbench_kind <> 'code_audit') GROUP BY severity`).Scan(&severityRows).Error; err != nil {
 			return err
 		}
 		statistics.VulnsBySeverity = mapVulnerabilitySeverityCounts(severityRows)
@@ -84,7 +84,7 @@ func (r *AssetStatisticsRepository) ListAssetStatisticsHistory(ctx context.Conte
 				"(SELECT COUNT(*) FROM inventory WHERE category='service' AND first_seen_at < ?)",
 				"(SELECT COUNT(*) FROM endpoint WHERE created_at < ?)",
 				"(SELECT COUNT(*) FROM website WHERE created_at < ?)",
-				"(SELECT COUNT(*) FROM vulnerability WHERE created_at < ?)",
+				"(SELECT COUNT(*) FROM vulnerability WHERE (workbench_kind IS NULL OR workbench_kind <> 'code_audit') AND created_at < ?)",
 			)
 			for range 7 {
 				args = append(args, day.AddDate(0, 0, 1))
@@ -117,7 +117,7 @@ func queryCurrentAssetStatistics(tx *gorm.DB, changeSince time.Time) (assetStati
 			(SELECT COUNT(*) FROM inventory WHERE category='service') AS total_services,
 			(SELECT COUNT(*) FROM endpoint) AS total_endpoints,
 			(SELECT COUNT(*) FROM website) AS total_websites,
-			(SELECT COUNT(*) FROM vulnerability) AS total_vulns,
+			(SELECT COUNT(*) FROM vulnerability WHERE (workbench_kind IS NULL OR workbench_kind <> 'code_audit')) AS total_vulns,
 			(SELECT COUNT(*) FROM scan WHERE deleted_at IS NULL AND status = 'running') AS running_scans,
 			(SELECT COUNT(*) FROM target WHERE deleted_at IS NULL AND created_at >= ?) AS change_targets,
 			(SELECT COUNT(*) FROM inventory WHERE category='subdomain' AND first_seen_at >= ?) AS change_subdomains,
@@ -125,7 +125,7 @@ func queryCurrentAssetStatistics(tx *gorm.DB, changeSince time.Time) (assetStati
 			(SELECT COUNT(*) FROM inventory WHERE category='service' AND first_seen_at >= ?) AS change_services,
 			(SELECT COUNT(*) FROM endpoint WHERE created_at >= ?) AS change_endpoints,
 			(SELECT COUNT(*) FROM website WHERE created_at >= ?) AS change_websites,
-			(SELECT COUNT(*) FROM vulnerability WHERE created_at >= ?) AS change_vulns
+			(SELECT COUNT(*) FROM vulnerability WHERE (workbench_kind IS NULL OR workbench_kind <> 'code_audit') AND created_at >= ?) AS change_vulns
 	`, changeSince, changeSince, changeSince, changeSince, changeSince, changeSince, changeSince).Scan(&row).Error
 	return row, err
 }

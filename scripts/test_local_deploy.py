@@ -1,18 +1,15 @@
 import importlib.util
 import contextlib
+import http.server
 import io
 import json
 import os
 import pathlib
-import signal
 import socket
-import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 from unittest import mock
 
@@ -23,88 +20,231 @@ SPEC.loader.exec_module(deploy)
 
 
 class LocalDeployTests(unittest.TestCase):
-    def test_start_failure_reports_only_this_attempt_and_redacts_credentials(self):
+    def test_prune_frontend_stages_preserves_active_rollback_and_unrelated_paths(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
-            log = root / "local-server.log"
-            log.write_text(json.dumps({"level": "fatal", "msg": "previous failure must not be reported"}) + "\n")
-            secrets = root / "secrets"
-            secrets.mkdir()
-            (secrets / "jwt_secret").write_text("fixture-jwt-secret")
-            fatal = {"level": "fatal", "msg": "load trusted root failed",
-                     "error": "proxyconnect http://user:proxy@password@127.0.0.1:7897 refused; fixture-api-secret; fixture-jwt-secret"}
-            script = "import sys; print(" + repr(json.dumps(fatal)) + ", flush=True); sys.exit(7)"
-            state = {}
-            with mock.patch.object(deploy, "LOGS", root), mock.patch.object(deploy, "STATE", root / "state.json"), \
-                 mock.patch.object(deploy, "SECRETS", secrets), mock.patch.object(deploy, "_children", {}), \
-                 mock.patch.object(deploy, "_diagnostic_secrets", set()):
-                try:
-                    with self.assertRaises(RuntimeError) as raised:
-                        deploy.spawn(state, "server", [sys.executable, "-c", script],
-                                     {"PATH": os.environ.get("PATH", ""), "API_KEY": "fixture-api-secret"}, root)
-                        deploy.wait_for(lambda: False, "Server", timeout=3, process=state["server"])
-                    message = str(raised.exception)
-                    self.assertIn("退出码 7", message)
-                    self.assertIn("load trusted root failed", message)
-                    self.assertIn("127.0.0.1:7897", message)
-                    self.assertIn(str(log), message)
-                    for secret in ("fixture-api-secret", "fixture-jwt-secret", "proxy@password", "previous failure"):
-                        self.assertNotIn(secret, message)
-                finally:
-                    for process in deploy._children.values():
-                        process.wait(timeout=2)
+            frontend = root / "frontend"
+            frontend.mkdir()
+            names = [".next-skyshield-stage-active", ".next-skyshield-stage-previous",
+                     ".next-skyshield-stage-obsolete", ".next-skyshield-stage-not_a_build", "source"]
+            for name in names:
+                (frontend / name).mkdir()
+                (frontend / name / "keep.txt").write_text("fixture")
+                (frontend / ("tsconfig." + name + ".json")).write_text("{}")
+            outside = root / "uploads"
+            outside.mkdir()
+            (outside / "evidence.txt").write_text("must remain")
+            (frontend / ".next-skyshield-stage-link").symlink_to(outside, target_is_directory=True)
+            with mock.patch.object(deploy, "ROOT", root), \
+                 mock.patch.object(deploy, "active_frontend_stage", return_value=names[0]):
+                deploy.prune_frontend_stages(names[1])
+            self.assertFalse((frontend / names[2]).exists())
+            self.assertFalse((frontend / ("tsconfig." + names[2] + ".json")).exists())
+            for name in (names[0], names[1], names[3], names[4]):
+                self.assertEqual((frontend / name / "keep.txt").read_text(), "fixture")
+            self.assertEqual((outside / "evidence.txt").read_text(), "must remain")
+            self.assertTrue((frontend / ".next-skyshield-stage-link").is_symlink())
 
-    def test_prior_log_errors_are_not_reused_for_a_new_exit(self):
+    def test_prune_frontend_stages_keeps_live_preview_and_requires_active_build(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
-            log = root / "local-server.log"
-            log.write_text('{"level":"fatal","msg":"old failure"}\n')
-            entry = {"name": "server", "pid": 99, "log_offset": log.stat().st_size, "log_inode": log.stat().st_ino}
-            with log.open("a") as output:
-                output.write('{"level":"info","msg":"new start"}\n')
-            with mock.patch.object(deploy, "LOGS", root), mock.patch.object(deploy, "_children", {99: SimpleNamespace(poll=lambda: 3)}):
-                message = deploy.startup_failure("Server", entry)
-            self.assertIn("退出码 3", message)
-            self.assertNotIn("old failure", message)
+            frontend = root / "frontend"
+            frontend.mkdir()
+            active = ".next-skyshield-stage-active"
+            preview = ".next-skyshield-stage-preview"
+            obsolete = ".next-skyshield-stage-obsolete"
+            for name in (active, preview, obsolete):
+                (frontend / name).mkdir()
+            process = root / "proc/123"
+            process.mkdir(parents=True)
+            (process / "cwd").symlink_to(frontend, target_is_directory=True)
+            (process / "environ").write_bytes(("SKYSHIELD_NEXT_STAGE_DIR=" + preview + "\0").encode())
+            original_glob = pathlib.Path.glob
+            def fake_glob(path, pattern):
+                return iter([process]) if str(path) == "/proc" else original_glob(path, pattern)
+            with mock.patch.object(deploy, "ROOT", root), \
+                 mock.patch.object(deploy, "active_frontend_stage", return_value=None):
+                deploy.prune_frontend_stages(None)
+            self.assertTrue((frontend / obsolete).exists())
+            with mock.patch.object(deploy, "ROOT", root), \
+                 mock.patch.object(deploy, "active_frontend_stage", return_value=active), \
+                 mock.patch.object(pathlib.Path, "glob", fake_glob):
+                deploy.prune_frontend_stages(None)
+            self.assertTrue((frontend / active).is_dir())
+            self.assertTrue((frontend / preview).is_dir())
+            self.assertFalse((frontend / obsolete).exists())
 
-    def test_dead_process_cannot_be_mistaken_for_a_ready_service(self):
-        predicate = mock.Mock(return_value=True)
-        with mock.patch.object(deploy, "alive", return_value=False):
-            with self.assertRaisesRegex(RuntimeError, "启动后退出"):
-                deploy.wait_for(predicate, "Server", process={"pid": -1})
-        predicate.assert_not_called()
+    def test_https_rejects_bad_host_and_conflicting_port_before_touching_services(self):
+        with mock.patch.object(deploy, "stop_managed") as stop:
+            for host in ("https://example.com", "example.com:3443", "host/path", "-bad", "a\nkey=value"):
+                with self.assertRaisesRegex(RuntimeError, "--host"):
+                    deploy.configure_https(SimpleNamespace(host=host, port=3443))
+            with self.assertRaisesRegex(RuntimeError, "独立端口"):
+                deploy.configure_https(SimpleNamespace(host="192.0.2.8", port=deploy.FRONTEND_PORT))
+            stop.assert_not_called()
 
-    def test_signal_is_reported_without_automatic_restart(self):
-        with mock.patch.object(deploy, "_children", {99: SimpleNamespace(poll=lambda: -signal.SIGSEGV)}):
-            self.assertIn("SIGSEGV", deploy.startup_failure("Server", {"pid": 99}))
-
-    def test_loopback_health_check_ignores_unavailable_environment_proxy(self):
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(200)
-                self.end_headers()
-            def log_message(self, *_args):
-                pass
-        server = HTTPServer(("127.0.0.1", 0), Handler)
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
-        worker.start()
-        try:
-            with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:1", "http_proxy": "http://127.0.0.1:1",
-                                             "NO_PROXY": "", "no_proxy": ""}):
-                self.assertTrue(deploy.http_ready(server.server_port, "/healthChecks/readiness"))
-        finally:
-            server.shutdown()
-            server.server_close()
-            worker.join(timeout=2)
+    def test_configured_https_is_supervised_without_restarting_other_services(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = pathlib.Path(temporary)
+            access = directory / "access.json"
+            access.write_text(json.dumps({"httpsOrigin": "https://192.0.2.8:3443"}))
+            (directory / "skyshield-local-https").touch()
+            state = {"frontend": {"pid": 10}, "server": {"pid": 11}, "agent": {"pid": 12}}
+            with mock.patch.object(deploy, "HTTPS_ACCESS", access), mock.patch.object(deploy, "HTTPS_DIR", directory), \
+                 mock.patch.object(deploy, "BIN", directory), mock.patch.object(deploy, "alive", return_value=False), \
+                 mock.patch.object(deploy, "free_port") as free, mock.patch.object(deploy, "spawn") as spawn, \
+                 mock.patch.object(deploy, "wait_for"), mock.patch.object(deploy, "stop_managed") as stop:
+                deploy.start_https(state, {})
+            free.assert_called_once_with(3443, deploy.LISTEN_HOST)
+            self.assertEqual(spawn.call_args.args[1], "https")
+            self.assertIn(f"http://127.0.0.1:{deploy.FRONTEND_PORT}", spawn.call_args.args[2])
+            stop.assert_not_called()
+            self.assertEqual(state["agent"]["pid"], 12)
 
     def test_agent_inherits_host_proxy_without_server_credentials(self):
         with mock.patch.dict(os.environ, {"ALL_PROXY": "socks5://127.0.0.1:1080", "no_proxy": ".corp.example",
-                                          "DB_PASSWORD": "fixture-only", "TIANQIONG_AI_ENCRYPTION_KEY": "fixture-only"}):
+                                          "DB_PASSWORD": "fixture-only", "TIANQIONG_AI_ENCRYPTION_KEY": "fixture-only"}, clear=True):
             env = deploy.agent_environment()
         self.assertEqual(env['ALL_PROXY'], 'socks5://127.0.0.1:1080')
-        self.assertEqual(env['no_proxy'], '.corp.example')
+        self.assertEqual(env['no_proxy'], '.corp.example,localhost,127.0.0.1,::1')
+        self.assertEqual(env['NO_PROXY'], env['no_proxy'])
         self.assertNotIn('DB_PASSWORD', env)
         self.assertNotIn('TIANQIONG_AI_ENCRYPTION_KEY', env)
+
+    def test_proxy_modes_preserve_parent_environment_and_existing_exclusions(self):
+        source = {key: "http://127.0.0.1:7897" for key in deploy.PROXY_KEYS}
+        source.update(NO_PROXY=".corp.example,127.0.0.1", no_proxy="10.0.0.0/8,.corp.example")
+        inherited = deploy.network_environment(source)
+        for key in deploy.PROXY_KEYS:
+            self.assertEqual(inherited[key], source[key])
+        self.assertEqual(inherited["NO_PROXY"], ".corp.example,127.0.0.1,10.0.0.0/8,localhost,::1")
+        self.assertEqual(inherited["NO_PROXY"], inherited["no_proxy"])
+        source["SKYSHIELD_LOCAL_PROXY_MODE"] = "direct"
+        direct = deploy.network_environment(source)
+        self.assertFalse(set(deploy.PROXY_KEYS).intersection(direct))
+        with mock.patch.dict(os.environ, source, clear=True):
+            self.assertFalse(set(deploy.PROXY_KEYS).intersection(deploy.agent_environment()))
+        self.assertEqual(source["HTTPS_PROXY"], "http://127.0.0.1:7897")
+        self.assertEqual(source["no_proxy"], "10.0.0.0/8,.corp.example")
+        with self.assertRaisesRegex(RuntimeError, "SKYSHIELD_LOCAL_PROXY_MODE"):
+            deploy.network_environment({"SKYSHIELD_LOCAL_PROXY_MODE": "typo"})
+
+    def test_closed_local_proxy_fails_early_without_disclosing_credentials(self):
+        with socket.socket() as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            port = reserved.getsockname()[1]
+            env = {"HTTPS_PROXY": f"http://fixture-user:fixture-password@127.0.0.1:{port}"}
+            with self.assertRaisesRegex(RuntimeError, "本机代理无法连接") as error:
+                deploy.check_local_proxies(env)
+        message = str(error.exception)
+        self.assertIn(f"127.0.0.1:{port}", message)
+        self.assertIn("SKYSHIELD_LOCAL_PROXY_MODE=direct", message)
+        self.assertNotIn("fixture-user", message)
+        self.assertNotIn("fixture-password", message)
+        self.assertIn("HTTPS_PROXY", env)
+
+    def test_proxy_preflight_reuses_local_connection_and_does_not_probe_remote_hosts(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            env = {key: f"http://127.0.0.1:{port}" for key in deploy.PROXY_KEYS}
+            with mock.patch.object(deploy.socket, "create_connection", wraps=socket.create_connection) as connect:
+                deploy.check_local_proxies(env)
+                connect.assert_called_once_with(("127.0.0.1", port), timeout=1)
+        with mock.patch.object(deploy.socket, "create_connection") as connect:
+            deploy.check_local_proxies({"HTTPS_PROXY": "http://proxy.corp.example:3128"})
+            deploy.check_local_proxies(deploy.network_environment({**env, "SKYSHIELD_LOCAL_PROXY_MODE": "direct"}))
+            deploy.check_local_proxies({"HTTPS_PROXY": "http://127.0.0.1:7897", "NO_PROXY": "*"})
+            connect.assert_not_called()
+        with mock.patch.object(deploy.socket, "create_connection") as connect:
+            deploy.check_local_proxies({"HTTPS_PROXY": "http://[::1]:7897"})
+            connect.assert_called_once_with(("::1", 7897), timeout=1)
+
+    def test_bad_proxy_preflight_preserves_services_on_start_and_restart(self):
+        args = SimpleNamespace(no_build=True, ui_only=True, no_tools_install=True)
+        with mock.patch.object(deploy, "prepare_directories"), \
+             mock.patch.object(deploy, "check_existing_runtime"), \
+             mock.patch.object(deploy, "read_state", return_value={}), \
+             mock.patch.object(deploy, "check_frontend_binding"), \
+             mock.patch.object(deploy, "environment", return_value={}), \
+             mock.patch.object(deploy, "check_local_proxies", side_effect=RuntimeError("proxy unavailable")), \
+             mock.patch.object(deploy, "postgres_start") as postgres, \
+             mock.patch.object(deploy, "spawn") as spawn, \
+             mock.patch.object(deploy, "stop") as stop:
+            with self.assertRaisesRegex(RuntimeError, "proxy unavailable"):
+                deploy.start(args)
+            with self.assertRaisesRegex(RuntimeError, "proxy unavailable"):
+                deploy.restart_existing(args)
+            postgres.assert_not_called()
+            spawn.assert_not_called()
+            stop.assert_not_called()
+
+    def test_health_checks_use_direct_connections_even_without_no_proxy(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            closed_port = closed.getsockname()[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                bad_proxy = f"http://127.0.0.1:{closed_port}"
+                with mock.patch.dict(os.environ, {"HTTP_PROXY": bad_proxy, "http_proxy": bad_proxy}, clear=True):
+                    self.assertTrue(deploy.http_ready(server.server_port, "/healthChecks/readiness"))
+                # A proxy returning 200 must not make a stopped service ready.
+                false_proxy = f"http://127.0.0.1:{server.server_port}"
+                with mock.patch.dict(os.environ, {"HTTP_PROXY": false_proxy, "http_proxy": false_proxy}, clear=True):
+                    self.assertFalse(deploy.http_ready(closed_port, "/healthChecks/readiness"))
+            finally:
+                server.shutdown()
+                thread.join(timeout=2)
+
+    def test_failed_child_reports_exit_code_and_only_current_redacted_logs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            log = root / "local-server.log"
+            log.write_text("previous unrelated error\n" * 2000)
+            (root / "db_password").write_text("fixture-secret")
+            event = {"level": "fatal", "msg": "Sigstore initialization failed",
+                     "error": "http://fixture-user:fixture-pass@127.0.0.1:7897 refused; fixture-secret"}
+            code = f"import sys; print({json.dumps(event)!r}, flush=True); sys.exit(7)"
+            with mock.patch.object(deploy, "LOGS", root), mock.patch.object(deploy, "SECRETS", root), \
+                 mock.patch.object(deploy, "STATE", root / "state.json"), mock.patch.object(deploy, "CHILDREN", {}):
+                state = {}
+                with self.assertRaisesRegex(RuntimeError, "退出码 7") as error:
+                    deploy.spawn(state, "server", [sys.executable, "-c", code], os.environ.copy(), root)
+                    deploy.wait_for(lambda: False, "Server", timeout=3, process=state["server"], service="server")
+                self.assertEqual(deploy.CHILDREN["server"].wait(timeout=2), 7)
+            message = str(error.exception)
+            self.assertIn(str(log), message)
+            self.assertIn("Sigstore initialization failed", message)
+            self.assertNotIn("previous unrelated error", message)
+            for secret in ("fixture-user", "fixture-pass", "fixture-secret"):
+                self.assertNotIn(secret, message)
+
+    def test_readiness_does_not_hide_exited_child_and_timeout_includes_logs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            log = root / "local-server.log"
+            log.write_text("still waiting for network\n")
+            predicate = mock.Mock(return_value=True)
+            with mock.patch.object(deploy, "LOGS", root), mock.patch.object(deploy, "CHILDREN", {}), \
+                 mock.patch.object(deploy, "alive", return_value=False):
+                with self.assertRaisesRegex(RuntimeError, "Server 启动后退出"):
+                    deploy.wait_for(predicate, "Server", process={"pid": 0}, service="server")
+                predicate.assert_not_called()
+                with self.assertRaisesRegex(RuntimeError, "still waiting for network"):
+                    deploy.wait_for(lambda: False, "Server", timeout=0, service="server")
+                with self.assertRaises(RuntimeError) as error:
+                    deploy.service_failure("server", "empty current attempt", {"log_offset": log.stat().st_size})
+                self.assertNotIn("still waiting for network", str(error.exception))
 
     def test_old_engine_binary_reports_how_to_rebuild(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -136,6 +276,7 @@ class LocalDeployTests(unittest.TestCase):
         args = SimpleNamespace(ui_only=True)
         order = []
         with mock.patch.object(deploy, "check_existing_runtime", side_effect=lambda _: order.append("check")), \
+             mock.patch.object(deploy, "environment", return_value={}), \
              mock.patch.object(deploy, "read_state", return_value={}), \
              mock.patch.object(deploy, "free_port"), \
              mock.patch.object(deploy, "stop", side_effect=lambda _: order.append("stop")), \
@@ -154,6 +295,7 @@ class LocalDeployTests(unittest.TestCase):
                 deploy.restart_existing(args)
             stop.assert_not_called()
         with mock.patch.object(deploy, "check_existing_runtime"), \
+             mock.patch.object(deploy, "environment", return_value={}), \
              mock.patch.object(deploy, "read_state", return_value={"server": {"owned": False}}), \
              mock.patch.object(deploy, "alive", side_effect=lambda entry: bool(entry)), \
              mock.patch.object(deploy, "stop") as stop:
@@ -456,122 +598,13 @@ class LocalDeployTests(unittest.TestCase):
     def test_pid_identity_and_port_collision(self):
         self.assertTrue(deploy.alive({"pid": os.getpid(), "start": deploy.process_start(os.getpid())}))
         self.assertFalse(deploy.alive({"pid": os.getpid(), "start": "not-the-same-process"}))
+        self.assertFalse(deploy.alive({"pid": 0, "start": None}))
+        self.assertFalse(deploy.alive({"pid": 0}))
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             with self.assertRaises(RuntimeError):
                 deploy.free_port(listener.getsockname()[1])
-
-    def test_process_identity_includes_boot_and_rejects_missing_start(self):
-        entry = {"pid": os.getpid(), "start": deploy.process_start(os.getpid()), "boot_id": "previous-boot"}
-        self.assertFalse(deploy.alive(entry))
-        entry['boot_id'] = deploy.boot_id()
-        self.assertTrue(deploy.alive(entry))
-        self.assertFalse(deploy.alive({"pid": 0, "start": None}))
-
-    def test_stale_postgres_pid_is_archived_without_touching_reused_process(self):
-        for started in (1, int(time.time())):
-            with self.subTest(started=started), tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
-                root = pathlib.Path(directory)
-                data, logs = root / 'data', root / 'logs'
-                data.mkdir(); logs.mkdir()
-                with socket.socket() as listener:
-                    listener.bind(('127.0.0.1', 0)); port = listener.getsockname()[1]
-                contents = f'{os.getpid()}\n{data}\n{started}\n{port}\n{root}\n127.0.0.1\n'
-                pid_file = data / 'postmaster.pid'; pid_file.write_text(contents)
-                lock = root / f'.s.PGSQL.{port}.lock'; lock.write_text(contents)
-                sentinel = data / 'existing-data'; sentinel.write_text('preserved')
-                for name, value in {'PGDATA': data, 'PGSOCKET': root, 'PG_PORT': port, 'LOGS': logs, 'STATE': root / 'state.json'}.items():
-                    stack.enter_context(mock.patch.object(deploy, name, value))
-                identity = deploy.process_start(os.getpid())
-                state = {'postgres': {'pid': os.getpid(), 'start': identity, 'owned': False}}
-                with contextlib.redirect_stdout(io.StringIO()):
-                    self.assertIsNone(deploy.reconcile_postgres_pid(state))
-                self.assertFalse(pid_file.exists()); self.assertFalse(lock.exists())
-                archive = next(logs.iterdir())
-                self.assertEqual((archive / 'postmaster.pid').read_text(), contents)
-                self.assertEqual((archive / lock.name).read_text(), contents)
-                self.assertEqual(sentinel.read_text(), 'preserved')
-                self.assertEqual(deploy.process_start(os.getpid()), identity)
-                self.assertNotIn('postgres', state)
-
-    def test_postgres_locks_are_preserved_when_listener_or_lock_owner_disagrees(self):
-        for conflict in ('tcp', 'unix', 'lock'):
-            with self.subTest(conflict=conflict), tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
-                root = pathlib.Path(directory); data = root / 'data'; logs = root / 'logs'
-                data.mkdir(); logs.mkdir()
-                listener = stack.enter_context(socket.socket())
-                listener.bind(('127.0.0.1', 0)); port = listener.getsockname()[1]
-                if conflict == 'tcp': listener.listen()
-                else: listener.close()
-                contents = f'{os.getpid()}\n{data}\n1\n{port}\n{root}\n127.0.0.1\n'
-                pid_file = data / 'postmaster.pid'; pid_file.write_text(contents)
-                lock = root / f'.s.PGSQL.{port}.lock'
-                lock.write_text('different owner' if conflict == 'lock' else contents)
-                if conflict == 'unix':
-                    unix = stack.enter_context(socket.socket(socket.AF_UNIX))
-                    unix.bind(str(root / f'.s.PGSQL.{port}')); unix.listen()
-                for name, value in {'PGDATA': data, 'PGSOCKET': root, 'PG_PORT': port, 'LOGS': logs}.items():
-                    stack.enter_context(mock.patch.object(deploy, name, value))
-                with self.assertRaises(RuntimeError):
-                    deploy.reconcile_postgres_pid({})
-                self.assertEqual(pid_file.read_text(), contents)
-                self.assertTrue(lock.exists())
-                self.assertEqual(list(logs.iterdir()), [])
-
-    @unittest.skipUnless(os.environ.get('SKYSHIELD_TEST_POSTGRES_BIN'), 'isolated PostgreSQL test not configured')
-    def test_postgres_restart_recovers_reused_pid_and_preserves_database(self):
-        pg_bin = pathlib.Path(os.environ['SKYSHIELD_TEST_POSTGRES_BIN'])
-        with tempfile.TemporaryDirectory(prefix='ss-pg-') as directory, contextlib.ExitStack() as stack:
-            root = pathlib.Path(directory); logs = root / 'logs'; logs.mkdir()
-            secrets = root / 'secrets'; secrets.mkdir()
-            (secrets / 'db_password').write_text('local-deploy-test-only\n')
-            with socket.socket() as listener:
-                listener.bind(('127.0.0.1', 0)); port = listener.getsockname()[1]
-            data = root / 'data'
-            for name, value in {'PGDATA': data, 'PGSOCKET': root, 'PG_PORT': port, 'LOGS': logs,
-                                'SECRETS': secrets, 'STATE': root / 'state.json', 'DB_NAME': 'tianqiong_local_deploy_test'}.items():
-                stack.enter_context(mock.patch.object(deploy, name, value))
-            stack.enter_context(mock.patch.object(deploy, 'pg_binary', side_effect=lambda name: str(pg_bin / name)))
-            env = dict(os.environ, PGPASSWORD='local-deploy-test-only')
-            state = {}
-            try:
-                deploy.postgres_start(state, env)
-                deploy.query(env, "CREATE TABLE retained(value text); INSERT INTO retained VALUES ('preserved')")
-                deploy.call([pg_bin / 'pg_ctl', '-D', data, '-m', 'fast', '-w', 'stop'])
-                contents = f'{os.getpid()}\n{data}\n1\n{port}\n{root}\n127.0.0.1\n'
-                (data / 'postmaster.pid').write_text(contents)
-                (root / f'.s.PGSQL.{port}.lock').write_text(contents)
-                with socket.socket(socket.AF_UNIX) as stale:
-                    stale.bind(str(root / f'.s.PGSQL.{port}'))
-                state['postgres'] = {'pid': os.getpid(), 'start': deploy.process_start(os.getpid()), 'owned': False}
-                deploy.postgres_start(state, env)
-                self.assertEqual(deploy.query(env, 'SELECT value FROM retained'), 'preserved')
-                self.assertNotEqual(state['postgres']['pid'], os.getpid())
-                self.assertTrue(state['postgres']['owned'])
-                self.assertEqual(state['postgres']['boot_id'], deploy.boot_id())
-                running = state['postgres']['pid']
-                deploy.postgres_start(state, env)
-                self.assertEqual(state['postgres']['pid'], running)
-                state['postgres'] = {'pid': os.getpid(), 'start': deploy.process_start(os.getpid()), 'owned': False}
-                deploy.postgres_start(state, env)
-                self.assertEqual(state['postgres']['pid'], running)
-                self.assertFalse(state['postgres']['owned'])
-                with mock.patch.object(deploy, 'PG_PORT', 1 if port != 1 else 2):
-                    with self.assertRaisesRegex(RuntimeError, '端口.*不一致'):
-                        deploy.postgres_start(state, env)
-                self.assertTrue(deploy.alive(state['postgres']))
-            finally:
-                pid_file = data / 'postmaster.pid'
-                if pid_file.exists():
-                    pid = int(pid_file.read_text().splitlines()[0])
-                    try:
-                        executable = pathlib.Path(os.readlink(f'/proc/{pid}/exe')).name
-                        args = pathlib.Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
-                    except OSError:
-                        executable, args = '', []
-                    if executable == 'postgres' and str(data).encode() in args:
-                        subprocess.run([str(pg_bin / 'pg_ctl'), '-D', str(data), '-m', 'fast', '-w', 'stop'], check=True)
 
     def test_wildcard_listener_detects_other_address_collision(self):
         with socket.socket() as listener:

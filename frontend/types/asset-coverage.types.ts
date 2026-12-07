@@ -1,4 +1,4 @@
-export type CoverageKind = "company" | "root_domain" | "subdomain" | "ip" | "service" | "app" | "endpoint"
+export type CoverageKind = "company" | "root_domain" | "subdomain" | "ip" | "service" | "app" | "endpoint" | "project" | "subnet" | "host"
 
 export type CoverageNode = {
   key: string
@@ -11,6 +11,7 @@ export type CoverageNode = {
   domain?: string
   root_domain?: string
   ip?: string
+  hostname?: string
   url?: string
   port?: number
   service_type?: string

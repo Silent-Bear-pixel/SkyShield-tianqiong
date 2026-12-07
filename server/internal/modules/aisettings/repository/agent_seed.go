@@ -68,10 +68,7 @@ func (s *AgentCatalogStore) SeedDefaultAgents(ctx context.Context) error {
 			if done {
 				continue
 			}
-			runSeconds := 1200
-			if seed.key == "info_gatherer" {
-				runSeconds = 2400
-			}
+			runSeconds := 0
 			result := tx.Exec(`INSERT INTO ai_custom_agent(tenant_id,agent_key,display_name,description,system_prompt,enabled,max_turns,run_seconds,created_by,updated_by,preset_key) VALUES(?,?,?,?,?,TRUE,?,?,?,?,?) ON CONFLICT(tenant_id,agent_key) DO NOTHING`, assets.DefaultTenantID, seed.key, seed.name, seed.description, seed.prompt, 0, runSeconds, admin, admin, seed.key)
 			if result.Error != nil {
 				return result.Error

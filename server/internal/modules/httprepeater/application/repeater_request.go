@@ -40,7 +40,7 @@ func Prepare(in Input) (Prepared, error) {
 		}
 	}
 	port := u.Port()
-	if strings.HasSuffix(u.Host, ":") {
+	if port == "" && strings.HasSuffix(u.Host, ":") {
 		return bad("Destination port must be between 1 and 65535")
 	}
 	if port != "" {

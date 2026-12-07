@@ -6,4 +6,4 @@ import (
 )
 
 var _ spaceapp.AssetImporter = (*spacesearchAssetImporterAdapter)(nil)
-var _ spaceapp.Store = (*spacerepo.FofaStore)(nil)
+var _ spaceapp.Store = (*spacerepo.SearchStore)(nil)

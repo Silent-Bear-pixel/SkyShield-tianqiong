@@ -4,10 +4,12 @@ import { OverviewAssetOverview } from "@/components/overview/overview-asset-over
 import { OverviewRiskSummary } from "@/components/overview/overview-risk-summary"
 import { OverviewScanQueue, OverviewRuntimeDetails } from "@/components/overview/overview-runtime-details"
 import { OverviewTokenUsage } from "@/components/overview/overview-token-usage"
+import { OverviewVulnerabilitySummary } from "@/components/overview/overview-vulnerability-summary"
 import {
   OVERVIEW_ASSET_REGION_LOADING_SLOT,
   OVERVIEW_OPERATIONAL_REGION_LOADING_SLOT,
   OVERVIEW_RUNTIME_REGION_LOADING_SLOT,
+  OVERVIEW_SCAN_COLUMN_CLASS,
   OVERVIEW_SECTIONS_SHELL_CLASS,
   OverviewOperationalGrid,
 } from "@/components/overview/overview-section-layouts"
@@ -27,7 +29,10 @@ export function OverviewLazySections({ className }: OverviewLazySectionsProps) {
 
       <OverviewOperationalGrid data-loading-slot={OVERVIEW_OPERATIONAL_REGION_LOADING_SLOT}>
         <OverviewTokenUsage />
-        <OverviewScanQueue />
+        <section className={OVERVIEW_SCAN_COLUMN_CLASS}>
+          <div className="min-h-0 flex-1"><OverviewScanQueue /></div>
+          <OverviewVulnerabilitySummary />
+        </section>
       </OverviewOperationalGrid>
 
       <OverviewOperationalGrid data-loading-slot={OVERVIEW_ASSET_REGION_LOADING_SLOT}>

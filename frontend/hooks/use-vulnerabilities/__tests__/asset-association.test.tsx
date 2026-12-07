@@ -4,7 +4,7 @@ import { renderHook, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { useAllVulnerabilities, useTargetVulnerabilities, useScanVulnerabilities } from "../queries"
 
-const fixture = vi.hoisted(() => ({ results: [{ id: 1, assetId: "123", displayName: "接口未授权读取内部数据", url: "https://app.example.test/api", vulnType: "unauthorized_access", severity: "info", source: "ai", isReviewed: false, createdAt: "2026-01-01T00:00:00Z" }], totalSize: 1 }))
+const fixture = vi.hoisted(() => ({ results: [{ id: 1, assetId: "123", organizationId: 7, workbenchKind: "code_audit", displayName: "接口未授权读取内部数据", url: "code://project/src/api.go#L7", vulnType: "unauthorized_access", severity: "info", source: "code_audit", isReviewed: false, createdAt: "2026-01-01T00:00:00Z" }], totalSize: 1 }))
 
 vi.mock("@/services/vulnerability.service", () => ({
   VulnerabilityService: {
@@ -21,6 +21,8 @@ describe("vulnerability asset association", () => {
     const { result } = renderHook(() => useAllVulnerabilities(), { wrapper })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(result.current.data?.vulnerabilities[0]?.assetId).toBe("123")
+    expect(result.current.data?.vulnerabilities[0]?.organizationId).toBe(7)
+    expect(result.current.data?.vulnerabilities[0]?.workbenchKind).toBe("code_audit")
   })
 
   it.each([useAllVulnerabilities, () => useTargetVulnerabilities(7), () => useScanVulnerabilities(9)])("preserves names independently from classification in every list scope", async (useList) => {

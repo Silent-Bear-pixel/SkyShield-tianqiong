@@ -9,7 +9,9 @@ import (
 	"gorm.io/gorm"
 )
 
-func NewSpacesearchFofaStoreAdapter(db *gorm.DB) spaceapp.Store { return spacerepo.NewFofaStore(db) }
+func NewSpacesearchStoreAdapter(db *gorm.DB, provider spaceapp.ProviderID) spaceapp.Store {
+	return spacerepo.NewSearchStore(db, provider)
+}
 func NewSpacesearchAssetImporterAdapter(targets *catalogapp.TargetFacade, lookup catalogapp.TargetBatchCommandStore, hostPorts *assetapp.HostPortFacade, registry *registryapp.RegistrationFacade) spaceapp.AssetImporter {
 	return &spacesearchAssetImporterAdapter{targets: targets, lookup: lookup, hostPorts: hostPorts, registry: registry}
 }

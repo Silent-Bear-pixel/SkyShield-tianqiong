@@ -85,7 +85,7 @@ describe("app-sidebar contract", () => {
     expect(source).not.toContain("transition-[max-width,opacity]")
   })
 
-  it("uses four task-oriented groups with System Settings as the remaining semantic submenu parent", () => {
+  it("keeps task-oriented groups with collapsible headings and semantic submenu parents", () => {
     expect(source).toContain("function AppSidebarNavigationGroup")
     expect(source).toContain("label: t('workspace')")
     expect(source).toContain("label: t('assetsAndRisk')")
@@ -97,6 +97,9 @@ describe("app-sidebar contract", () => {
     expect(source).not.toContain("title: t('tools')")
     expect(source).not.toContain("title: t('runtimeStatus')")
     expect(source).toContain("{group.label ? <SidebarGroupLabel>{group.label}</SidebarGroupLabel> : null}")
+    expect(source).toContain('<CollapsibleTrigger render={<SidebarGroupLabel interactive/>}>')
+    expect(source).toContain('data-sidebar-group={group.id}')
+    expect(source).toContain('key={group.id}')
     expect(source).not.toContain("label: t('assetManagement')")
     expect(source).not.toContain("label: t('riskAndScanning')")
     expect(source).not.toContain("label: t('toolsAndCapabilities')")
@@ -137,7 +140,7 @@ describe("app-sidebar contract", () => {
     expect(systemDirectRoutesSource).toContain("title: t('databaseHealth')")
     expect(systemDirectRoutesSource).toContain('url: "/settings/database-health/"')
     expect(systemDirectRoutesSource).not.toContain("title: t('runtimeStatus')")
-    expect(source).toContain('url: "/settings/notifications/"')
+    expect(source).toContain('url: "/settings/ai/notifications/"')
     expect(source).not.toContain('url: "/settings/blacklist/"')
     expect(source).not.toContain('url: "/settings/api-keys/"')
     expect(source).toContain("const itemKey = item.url ?? item.title")

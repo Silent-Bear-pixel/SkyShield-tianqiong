@@ -3,7 +3,7 @@
 
 import * as React from "react";
 import { toast } from "sonner";
-import { EyeIcon, GitCompareIcon, InfoIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
+import { EyeIcon, GitCompareIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -260,9 +260,12 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const showConfig = agentKey !== "mainagent" && agentKey !== "goals";
   // web search applies to every conversational/executing agent except the one-shot
   // goals decomposer; it's gated by the global master switch.
-  const showWebSearch = agentKey !== "goals";
+  const firmwareAgent = agentKey === "firmware_audit";
+  const sourceAudit = agentKey === "code_audit" || firmwareAgent;
+  const intranetAgent = agentKey === "internal_pentest";
+  const showWebSearch = agentKey !== "goals" && !sourceAudit && !intranetAgent;
   // interactive shell (持久 PTY 会话工具族) 同样对除 goals 外的 agent 开放;无全局门控。
-  const showInteractiveShell = agentKey !== "goals";
+  const showInteractiveShell = agentKey !== "goals" && !sourceAudit && !intranetAgent;
   // 每个 agent(含 goals/mainagent)都跑在某个 LLM 上,故「默认模型」绑定对所有 agent 开放。
   const showLLM = true;
   // triggers (P3) only attach to custom agents.
@@ -273,9 +276,9 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       <TabsList className="mx-4 mt-2 w-fit">
         <TabsTrigger value="prompt">配置与提示词</TabsTrigger>
         <TabsTrigger value="wrapup">收尾提示词</TabsTrigger>
-        <TabsTrigger value="mcp">MCP</TabsTrigger>
-        <TabsTrigger value="skill">Skill</TabsTrigger>
-        <TabsTrigger value="tools">Tools</TabsTrigger>
+        {sourceAudit ? <TabsTrigger value="audit-capabilities">审计能力</TabsTrigger> : <><TabsTrigger value="mcp">MCP</TabsTrigger>
+        {intranetAgent ? <TabsTrigger value="network-capabilities">内网能力</TabsTrigger> : <><TabsTrigger value="skill">Skill</TabsTrigger>
+        <TabsTrigger value="tools">Tools</TabsTrigger></>}</>}
         {isCustom && <TabsTrigger value="triggers">触发</TabsTrigger>}
       </TabsList>
 
@@ -587,6 +590,14 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         </div>
       </TabsContent>
 
+      {sourceAudit && <TabsContent value="audit-capabilities" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+        <div className="grid gap-3 text-sm">
+          {firmwareAgent ? <><p>固件专用静态分析工具：解包、REA/Ghidra 逆向、规则与组件扫描、证据记录。</p><p>使用通用 IoT 基线和 EN 18031 / CRA 主题映射，按六章模板生成报告；不执行目标或复现 PoC。</p></> : <><p>已内置 code-security-audit 和 java-security-audit 方法库，通过 audit_skill 按需读取。</p>
+          <p>source_tree、source_search、source_read 用于审查绑定的源码版本；report_finding 保存漏洞证据；audit_workflow 保存阶段进度并自动推进到复核和报告。</p>
+          <p className="text-muted-foreground">审计范围由所选项目和版本确定。这里只执行静态源码审计；无法验证的运行时条件会记录在报告中。</p></>}
+        </div>
+      </TabsContent>}
+      {intranetAgent && <TabsContent value="network-capabilities" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4"><div className="grid gap-3 text-sm"><p>network_scope 读取组织与项目范围；network_scan 执行 fscan 测绘、服务检查或 BloodHound 同步；network_scan_status 跟踪执行状态。</p><p>network_evidence 与 network_directory 读取观测和域关系；report_finding 登记有证据支持的发现；network_report 保存评估报告。</p><p className="text-muted-foreground">在 MCP 中启用 BloodHound 连接，再创建内网项目并绑定域 SID。项目约束实际使用的连接和域范围。</p></div></TabsContent>}
       {/* MCP 可见性 */}
       <TabsContent value="mcp" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <p className="text-muted-foreground mb-3 text-xs">勾选此 Agent 可见的 MCP 服务器。</p>

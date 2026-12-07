@@ -309,6 +309,7 @@ func (c *Client) Call(ctx context.Context, name string, input json.RawMessage, t
 		request.WorkingDir = tc.WorkingDir
 		request.OutputDir = tc.OutputDir
 		request.MaxOutputChars = tc.MaxOutputChars
+		request.DeferCapture = tc.DeferCapture
 		request.ToolUseID = tc.ToolUseID
 		request.AgentID = tc.AgentID
 	}

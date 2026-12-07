@@ -59,7 +59,7 @@ func taskDTO(task aiapp.Task) gin.H {
 	for _, id := range task.SourceTaskIDs {
 		sources = append(sources, strconv.FormatInt(id, 10))
 	}
-	return gin.H{"id": strconv.FormatInt(task.ID, 10), "name": httpdto.AITaskName(task.ID), "displayName": task.Name, "description": task.Description, "goal": task.Goal,
+	return gin.H{"id": strconv.FormatInt(task.ID, 10), "name": httpdto.AITaskName(task.ID), "displayName": task.Name, "workbenchKind": task.WorkbenchKind, "description": task.Description, "goal": task.Goal,
 		"remark": task.Remark, "categoryId": category, "categoryName": task.CategoryName, "pinned": task.PinnedAt != nil, "pinnedAt": task.PinnedAt, "sourceTaskIds": sources, "coverageEnabled": task.CoverageEnabled,
 		"targetId": task.TargetID, "status": task.Status, "queued": task.Queued, "workerCount": task.WorkerCount, "maxTurns": task.MaxTurns, "timeoutSeconds": task.TimeoutSeconds, "planHeartbeatSeconds": task.PlanHeartbeatSeconds,
 		"firstRunAt": task.FirstRunAt, "deadlineAt": task.DeadlineAt, "errorMessage": task.ErrorMessage, "createdAt": task.CreatedAt.UTC(), "updatedAt": task.UpdatedAt.UTC(), "completedAt": task.CompletedAt,
@@ -192,7 +192,7 @@ func (h *TaskHandler) List(c *gin.Context) {
 			return
 		}
 	}
-	filter := aiapp.TaskListFilter{Query: c.Query("q"), Status: c.Query("status")}
+	filter := aiapp.TaskListFilter{Query: c.Query("q"), Status: c.Query("status"), WorkbenchKind: c.Query("workbenchKind")}
 	if raw := c.Query("category"); raw == "none" {
 		filter.NoCategory = true
 	} else if raw != "" {
@@ -209,7 +209,7 @@ func (h *TaskHandler) List(c *gin.Context) {
 		ListFiltered(context.Context, int, int64, aiapp.TaskListFilter) ([]aiapp.Task, error)
 	}); ok {
 		tasks, err = filtered.ListFiltered(c.Request.Context(), user, before, filter)
-	} else if filter.Query == "" && filter.Status == "" && filter.CategoryID == nil && !filter.NoCategory {
+	} else if filter.WorkbenchKind == "" && filter.Query == "" && filter.Status == "" && filter.CategoryID == nil && !filter.NoCategory {
 		tasks, err = h.app.List(c.Request.Context(), user, before)
 	} else {
 		err = aiapp.ErrInvalidInput
@@ -346,6 +346,9 @@ func (h *TaskHandler) Graph(c *gin.Context) {
 	assets := make([]gin.H, 0, len(graph.Assets))
 	for _, node := range graph.Nodes {
 		item := gin.H{"id": strconv.FormatInt(node.ID, 10), "kind": node.Kind, "state": node.State, "priority": node.Priority, "payload": node.Payload, "createdAt": node.CreatedAt.UTC()}
+		if node.ReadOnly {
+			item["readOnly"] = true
+		}
 		if node.DeleteReason != "" {
 			item["deleteReason"] = node.DeleteReason
 		}
@@ -368,7 +371,7 @@ func (h *TaskHandler) Graph(c *gin.Context) {
 	for _, asset := range graph.Assets {
 		assets = append(assets, gin.H{"nodeId": strconv.FormatInt(asset.NodeID, 10), "assetId": strconv.FormatInt(asset.AssetID, 10), "assetType": asset.AssetType, "label": asset.Label})
 	}
-	httpdto.Success(c, gin.H{"nodes": nodes, "edges": edges, "assets": assets, "truncated": graph.Truncated})
+	httpdto.Success(c, gin.H{"nodes": nodes, "edges": edges, "assets": assets, "truncated": graph.Truncated, "projected": graph.Projected, "execution": graph.Execution})
 }
 
 // Activities returns incremental task activities.
@@ -428,7 +431,19 @@ func (h *TaskHandler) ToolExecutions(c *gin.Context) {
 			return
 		}
 	}
-	items, err := h.app.ToolExecutions(c.Request.Context(), user, c.Query("q"), before)
+	var items []aiapp.TaskToolExecution
+	var err error
+	if kind := c.Query("workbenchKind"); kind != "" {
+		if scoped, ok := h.app.(interface {
+			WorkbenchToolExecutions(context.Context, int, string, int64, string) ([]aiapp.TaskToolExecution, error)
+		}); ok {
+			items, err = scoped.WorkbenchToolExecutions(c.Request.Context(), user, c.Query("q"), before, kind)
+		} else {
+			err = aiapp.ErrInvalidInput
+		}
+	} else {
+		items, err = h.app.ToolExecutions(c.Request.Context(), user, c.Query("q"), before)
+	}
 	if err != nil {
 		taskError(c, err)
 		return
@@ -457,7 +472,18 @@ func (h *TaskHandler) ToolExecution(c *gin.Context) {
 		httpdto.BadRequest(c, "Invalid execution ID")
 		return
 	}
-	item, err := h.app.ToolExecution(c.Request.Context(), user, id)
+	var item *aiapp.TaskToolExecution
+	if kind := c.Query("workbenchKind"); kind != "" {
+		if scoped, ok := h.app.(interface {
+			WorkbenchToolExecution(context.Context, int, int64, string) (*aiapp.TaskToolExecution, error)
+		}); ok {
+			item, err = scoped.WorkbenchToolExecution(c.Request.Context(), user, id, kind)
+		} else {
+			err = aiapp.ErrInvalidInput
+		}
+	} else {
+		item, err = h.app.ToolExecution(c.Request.Context(), user, id)
+	}
 	if err != nil {
 		taskError(c, err)
 		return

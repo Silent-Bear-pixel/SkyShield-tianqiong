@@ -212,7 +212,10 @@ for line in sys.stdin:
 	for _, item := range defaults {
 		seen[item.Name] = item
 	}
-	if seen["browser"].Transport != "stdio" || seen["browser"].Command != "npx" || seen["browser"].Enabled || seen["ScopeSentry"].Enabled {
+	if _, exists := seen["ScopeSentry"]; exists {
+		t.Fatal("retired ScopeSentry MCP was seeded")
+	}
+	if seen["browser"].Transport != "stdio" || seen["browser"].Command != "npx" || seen["browser"].Enabled {
 		t.Fatalf("native default MCP settings: %+v", seen)
 	}
 }

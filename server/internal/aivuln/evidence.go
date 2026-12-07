@@ -133,7 +133,7 @@ func (s *Service) EvidenceForVulnerability(ctx context.Context, user, id int) ([
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Raw(`SELECT evidence FROM ai_conversation_vulnerability_report WHERE vulnerability_id=? AND owner_user_id=? AND tenant_id=?::uuid ORDER BY id LIMIT 20`, id, user, assetapp.DefaultTenantID).Rows()
+	rows, err := db.Raw(`SELECT evidence FROM (SELECT id,evidence FROM ai_conversation_vulnerability_report WHERE vulnerability_id=? AND owner_user_id=? AND tenant_id=?::uuid UNION ALL SELECT source_report_id AS id,evidence FROM ai_vulnerability_evidence_snapshot WHERE vulnerability_id=? AND owner_user_id=? AND tenant_id=?::uuid) saved ORDER BY id`, id, user, assetapp.DefaultTenantID, id, user, assetapp.DefaultTenantID).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +155,12 @@ func (s *Service) EvidenceForVulnerability(ctx context.Context, user, id int) ([
 	if err != nil {
 		return nil, err
 	}
+	retained, err := s.deletedTaskEvidence(ctx, db, user, id)
+	if err != nil {
+		return nil, err
+	}
+	items = append(items, retained...)
+
 	if source == "info-gath" {
 		var meta struct {
 			RunID    string `json:"runId"`

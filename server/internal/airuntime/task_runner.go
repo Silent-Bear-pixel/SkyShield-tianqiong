@@ -24,6 +24,7 @@ import (
 )
 
 type TaskExecution struct {
+	WorkbenchKind        string
 	ID                   int64
 	ExplorationID        int64
 	TenantID             string
@@ -56,6 +57,7 @@ func taskAgentMaxTurns(definitions map[string]ChatAgentDefinition, key string, f
 type TaskOutcome struct{ Status, Reason string }
 
 type TaskRunner struct {
+	workbench             WorkbenchResolver
 	modelBudget           ModelRunBudgetResolver
 	runLocks              executionLocks
 	governor              *ExecutionGovernor
@@ -81,6 +83,7 @@ type TaskRunner struct {
 	findingTrafficRecord  func(context.Context, artexdb.RecordFindingInput, []artexdb.TrafficRef) (*artexdb.RecordedFinding, error)
 	chatMu                sync.RWMutex
 	chats                 map[int64]*taskChatSession
+	storageUsers          map[int64]int
 }
 
 func (r *TaskRunner) SetExecutionGovernor(g *ExecutionGovernor)            { r.governor = g }
@@ -213,11 +216,7 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 		!canonicalUUID(task.TenantID) || !canonicalUUID(task.RunID) || task.WorkerCount < 0 || task.WorkerCount > 50 || !filepath.IsAbs(r.root) {
 		return TaskOutcome{Status: "failed"}, errors.New("invalid task execution")
 	}
-	if !task.Deadline.IsZero() {
-		var stop context.CancelFunc
-		ctx, stop = context.WithDeadlineCause(ctx, task.Deadline.Add(30*time.Second), agent.AbortRunHardTimeout)
-		defer stop()
-	}
+	defer r.trackTaskStorage(task.ID)()
 	unlock, lockErr := r.runLocks.acquire(ctx, fmt.Sprintf("%s/%d", task.TenantID, task.ID))
 	if lockErr != nil {
 		if errors.Is(context.Cause(ctx), agent.AbortRunHardTimeout) {
@@ -236,8 +235,16 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 		task.WorkerCount = 3
 	}
 	ctx = WithTaskExecution(ctx, task)
+	workbench, policyErr := r.workbenchPolicy(ctx, task)
+	if policyErr != nil {
+		return TaskOutcome{Status: "paused", Reason: "工作台执行配置不可用"}, policyErr
+	}
 	ctx = WithProcessGovernor(ctx, r.governor, task.UserID)
-	budgetCtx, budgetErr := withModelRunBudget(ctx, task.UserID, r.modelBudget)
+	budgetResolver := r.modelBudget
+	if task.WorkbenchKind == FirmwareAgentKey {
+		budgetResolver = nil
+	}
+	budgetCtx, budgetErr := withModelRunBudget(ctx, task.UserID, budgetResolver)
 	if budgetErr != nil {
 		return TaskOutcome{Status: "paused", Reason: "无法读取任务运行预算配置"}, budgetErr
 	}
@@ -287,8 +294,17 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 	if !plannerConfig.Enabled || !workerConfig.Enabled {
 		return TaskOutcome{Status: "paused", Reason: "任务所需的 Agent 已停用"}, nil
 	}
+	if task.WorkbenchKind == FirmwareAgentKey {
+		task.MaxTurns = 0
+		plannerConfig.MaxTurns, plannerConfig.RunSeconds = 0, 0
+		workerConfig.MaxTurns, workerConfig.RunSeconds = 0, 0
+		for key, definition := range definitions {
+			definition.MaxTurns, definition.RunSeconds = 0, 0
+			definitions[key] = definition
+		}
+	}
 	var plannerSkills, workerSkills, goalSkills []skill.Skill
-	if r.skills != nil {
+	if r.skills != nil && workbench == nil {
 		var err error
 		plannerSkills, err = r.skills(ctx, task.UserID, "planner")
 		if err != nil {
@@ -304,7 +320,7 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 		return TaskOutcome{Status: "failed"}, err
 	}
 	var capture *TrafficAccess
-	if r.trafficResolver != nil {
+	if r.trafficResolver != nil && workbench == nil {
 		var err error
 		capture, err = r.trafficResolver(ctx, task)
 		if err != nil {
@@ -324,7 +340,7 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 	var local *NativeLocalTools
 	workRoot := filepath.Join(userRoot, "work")
 	ctx = withWorkspace(ctx, workRoot, filepath.Join(workRoot, "tasks", fmt.Sprint(task.ID)))
-	if r.localTools {
+	if r.localTools && workbench == nil {
 		var err error
 		local, err = NewNativeLocalTools(ctx, filepath.Join(userRoot, "work"))
 		if err != nil {
@@ -339,10 +355,6 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 	db := &artexdb.DB{DB: sqlDB}
 	graph := db.Exploration(task.ExplorationID)
 	taskCtx, cancelTask := context.WithCancelCause(ctx)
-	if !task.Deadline.IsZero() {
-		hardStop := time.AfterFunc(time.Until(task.Deadline.Add(30*time.Second)), func() { cancelTask(agent.AbortRunHardTimeout) })
-		defer hardStop.Stop()
-	}
 	var workWG sync.WaitGroup
 	var controlWG sync.WaitGroup
 	var worksMu sync.Mutex
@@ -354,7 +366,20 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 		if chatSession != nil {
 			r.removeTaskChat(chatSession)
 		}
-		cancelTask(agent.AbortShutdown)
+		// Parent cancellation already carries shutdown/user-stop/deadline causes.
+		// A normal return must describe this task's outcome, not a server restart.
+		cause := agent.Causef("task_finished", "本次任务执行已结束", "本次任务执行已结束，释放剩余执行资源。%s", out.Reason)
+		switch out.Status {
+		case "done":
+			cause = agent.AbortGoalMet
+		case "timeout":
+			cause = agent.Causef("task_timeout", "任务运行时限已用尽", "任务运行时限已用尽，其余执行 Agent 已停止。%s", out.Reason)
+		case "paused":
+			cause = agent.Causef("task_paused", "任务已暂停", "任务已暂停，其余执行 Agent 已停止；已保存的进度保留。%s", out.Reason)
+		case "failed":
+			cause = agent.Causef("task_failed", "任务执行失败", "任务执行失败，其余执行 Agent 已停止；已保存的进度保留。%s", out.Reason)
+		}
+		cancelTask(cause)
 		if chatSession != nil {
 			chatSession.close()
 		}
@@ -379,15 +404,15 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 	ctx = withTaskTarget(ctx, task.TargetID)
 	ctx = agent.WithTaskClock(ctx, agent.TaskClock{DeadlineUnix: taskDeadlineUnix(task.Deadline)})
 	var emit func(artexdb.Activity)
-	ctx = agent.WithHostPolicy(ctx, agent.HostPolicy{ExternalBackgroundTasks: r.localTools, AllowWebFetch: false, CheckAssetIDs: func(ctx context.Context, ids []int64) error {
+	ctx = agent.WithHostPolicy(ctx, agent.HostPolicy{ExternalBackgroundTasks: r.localTools && workbench == nil, AllowWebFetch: false, CheckAssetIDs: func(ctx context.Context, ids []int64) error {
 		if r.assetIDsGate == nil {
 			return nil
 		}
 		return r.assetIDsGate(ctx, task, ids)
 	}, IntelligenceEnabled: func(ctx context.Context) bool {
-		return r.intelligenceEnabled != nil && r.intelligenceEnabled(ctx, task.UserID)
+		return workbench == nil && r.intelligenceEnabled != nil && r.intelligenceEnabled(ctx, task.UserID)
 	}, IntelligenceRecord: r.intelligenceRecord, FindingTrafficEnabled: func(ctx context.Context) bool {
-		return r.findingTrafficEnabled != nil && r.findingTrafficEnabled(ctx, task.UserID)
+		return workbench == nil && r.findingTrafficEnabled != nil && r.findingTrafficEnabled(ctx, task.UserID)
 	}, FindingTrafficRecord: r.findingTrafficRecord, DecorateTool: func(ctx context.Context, key string, item tool.CoreTool) tool.CoreTool {
 		if r.approvalWrapper == nil {
 			return item
@@ -407,15 +432,21 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 		definition, ok := definitions[key]
 		return definition.PromptTemplate, ok
 	}, MaxTurns: func(key string, fallback int) int {
+		if task.WorkbenchKind == FirmwareAgentKey {
+			return 0
+		}
 		return taskAgentMaxTurns(definitions, key, fallback)
 	}, Wrapup: func(key string) agent.WrapupPolicy {
 		return AgentWrapupPolicy(definitions[key])
 	}, AugmentTools: func(ctx context.Context, key string) ([]tool.CoreTool, agent.DeferredInfo, func()) {
-		if r.mcp == nil {
+		if r.mcp == nil || workbench != nil {
 			return nil, agent.DeferredInfo{}, nil
 		}
 		return r.mcp(ctx, task.UserID, key)
 	}, AdditionalSystemPrompt: func(key string) string {
+		if workbench != nil {
+			return workbench.SystemPrompt()
+		}
 		if key == "planner" {
 			return plannerConfig.AdditionalPrompt
 		}
@@ -424,6 +455,9 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 		}
 		return ""
 	}, TransformTools: func(ctx context.Context, key string, base []tool.CoreTool) []tool.CoreTool {
+		if workbench != nil {
+			return workbench.TransformTools(ctx, key, base)
+		}
 		allowed := make([]tool.CoreTool, 0, len(base))
 		for _, item := range base {
 			if taskGraphTools[item.Name()] {
@@ -526,9 +560,12 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 			if !definition.Enabled {
 				return TaskOutcome{Status: "paused", Reason: "目标拆解 Agent 已停用"}, nil
 			}
+			if task.WorkbenchKind == FirmwareAgentKey {
+				definition.MaxTurns, definition.RunSeconds = 0, 0
+			}
 			definitions["goals"] = definition
 		}
-		if r.skills != nil {
+		if r.skills != nil && workbench == nil {
 			goalSkills, err = r.skills(ctx, task.UserID, "goals")
 			if err != nil {
 				return TaskOutcome{Status: "paused", Reason: "无法读取目标拆解 Agent 的 Skill"}, err
@@ -645,14 +682,12 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 	heartbeatSeconds := max(task.PlanHeartbeatSeconds, 600)
 	heartbeat := time.NewTicker(time.Duration(heartbeatSeconds) * time.Second)
 	defer heartbeat.Stop()
-	var deadlineC, hardDeadlineC <-chan time.Time
+	var deadlineC <-chan time.Time
 	settling := false
 	if !task.Deadline.IsZero() {
 		deadline := time.NewTimer(time.Until(task.Deadline))
 		defer deadline.Stop()
-		hardDeadline := time.NewTimer(time.Until(task.Deadline.Add(30 * time.Second)))
-		defer hardDeadline.Stop()
-		deadlineC, hardDeadlineC = deadline.C, hardDeadline.C
+		deadlineC = deadline.C
 		settling = time.Now().After(task.Deadline)
 	}
 	// ARTEX starts existing intents before requesting another planning round.
@@ -702,6 +737,9 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 	var detachedRunning atomic.Int64
 	startWork := func(intent *artexdb.Node, slotID int, slotName, profileID string, message *taskIntentMessage) {
 		workCtx, cancel := context.WithCancelCause(WithPinnedWorkerProfile(ctx, profileID))
+		workCtx = withExecutionProgress(workCtx, func(message string) {
+			emit(artexdb.Activity{Worker: slotName, Kind: "progress", Summary: message, Detail: message})
+		})
 		if slotID >= 0 {
 			slots[slotID].busy = true
 		}
@@ -719,7 +757,7 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 			defer cancel(nil)
 			if workerConfig.RunSeconds > 0 {
 				var stop context.CancelFunc
-				workCtx, stop = context.WithTimeout(workCtx, time.Duration(workerConfig.RunSeconds)*time.Second+30*time.Second)
+				workCtx, stop = withAgentRunDeadline(workCtx, time.Now().Add(time.Duration(workerConfig.RunSeconds)*time.Second))
 				defer stop()
 			}
 			workerTurns := task.MaxTurns
@@ -781,7 +819,7 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 			var err error
 			for attempt := 0; ; attempt++ {
 				reason, err = runWorker()
-				if errors.Is(err, agent.ErrRunBudget) || reason != harness.ReasonModelError || workCtx.Err() != nil || attempt >= retries || errors.Is(err, llmpool.ErrExhausted) || err != nil && !retryableStreamError(err) {
+				if errors.Is(err, agent.ErrRunBudget) || reason != harness.ReasonModelError || workCtx.Err() != nil || attempt >= retries || errors.Is(err, llmpool.ErrExhausted) || err != nil && agent.IsQuotaExhaustedMessage(err.Error()) {
 					break
 				}
 				emit(artexdb.Activity{Kind: "note", Summary: fmt.Sprintf("模型调用失败，重跑意图 (%d/%d)", attempt+1, retries)})
@@ -971,9 +1009,6 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 	var finishedPlan *taskPlanResult
 	for {
 		if taskCtx.Err() != nil {
-			if errors.Is(context.Cause(taskCtx), agent.AbortRunHardTimeout) {
-				return TaskOutcome{Status: "timeout", Reason: "任务收尾预算已用尽"}, nil
-			}
 			writeMu.Lock()
 			err := writeErr
 			writeMu.Unlock()
@@ -993,7 +1028,10 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 				if errors.Is(err, ErrTaskModelChainExhausted) {
 					return TaskOutcome{Status: "paused", Reason: "任务模型链额度已耗尽，请更换或重置模型后恢复"}, err
 				}
-				return TaskOutcome{Status: "failed", Reason: "规划者调用失败"}, err
+				if errors.Is(err, agent.ErrModelIdle) {
+					return TaskOutcome{Status: "paused", Reason: "规划 Agent 等待模型响应超时，已保留任务进度，可恢复后继续"}, err
+				}
+				return TaskOutcome{Status: "paused", Reason: "规划 Agent 调用失败，任务已暂停，已保存进度可恢复后继续"}, err
 			}
 			if err = acknowledgeHumanTaskEvents(ctx, sqlDB, task, result.human); err != nil {
 				return TaskOutcome{Status: "paused", Reason: "无法保存任务目标变更状态"}, err
@@ -1001,9 +1039,6 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 			if met && !planPending {
 				changed, finishErr := finishMainAgent()
 				if finishErr != nil {
-					if errors.Is(context.Cause(taskCtx), agent.AbortRunHardTimeout) {
-						return TaskOutcome{Status: "timeout", Reason: "任务收尾预算已用尽"}, nil
-					}
 					return TaskOutcome{Status: "paused", Reason: "任务执行已中断"}, finishErr
 				}
 				if changed {
@@ -1102,6 +1137,9 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 				controlWG.Add(1)
 				go func(planCtx context.Context, events []humanTaskEvent, final bool) {
 					defer controlWG.Done()
+					planCtx = withExecutionProgress(planCtx, func(message string) {
+						emit(artexdb.Activity{Worker: "planner", Kind: "progress", Summary: message, Detail: message})
+					})
 					met, reason, err := planner.Plan(planCtx, task.ID, nil, graph, task.Goal, batch, emit)
 					select {
 					case planResults <- taskPlanResult{met: met, reason: reason, err: err, human: events, settling: final}:
@@ -1125,9 +1163,6 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 			if !open && !pending {
 				changed, finishErr := finishMainAgent()
 				if finishErr != nil {
-					if errors.Is(context.Cause(taskCtx), agent.AbortRunHardTimeout) {
-						return TaskOutcome{Status: "timeout", Reason: "任务收尾预算已用尽"}, nil
-					}
 					return TaskOutcome{Status: "paused", Reason: "任务执行已中断"}, finishErr
 				}
 				if changed {
@@ -1181,8 +1216,6 @@ func (r *TaskRunner) RunTask(ctx context.Context, task TaskExecution, provider l
 		case <-deadlineC:
 			settling = true
 			planPending = true
-		case <-hardDeadlineC:
-			return TaskOutcome{Status: "timeout", Reason: "任务收尾预算已用尽"}, nil
 		}
 	}
 }

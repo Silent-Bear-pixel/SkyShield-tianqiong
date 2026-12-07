@@ -329,9 +329,21 @@ type RecordFindingInput struct {
 	TaskID, ExplorationID, IntentID                      int64
 	VulnClass, Name, Severity, Summary, Evidence, Worker string
 	AssetIDs                                             []int64
+	FactIDs                                              []int64
+	SupportingFact                                       *FindingFact
+}
+
+// FindingFact is an observation saved atomically with the finding it supports.
+// Static adapters can supply verified source excerpts without a second write.
+type FindingFact struct {
+	Summary    string `json:"summary"`
+	Detail     string `json:"detail"`
+	Evidence   string `json:"evidence"`
+	Confidence string `json:"confidence"`
 }
 
 type RecordedFinding struct {
+	FactIDs   []int64         `json:"fact_node_ids,omitempty"`
 	FindingID int64           `json:"finding_id,string"`
 	NodeID    int64           `json:"finding_node_id,string"`
 	Traffic   *FindingTraffic `json:"traffic"`
@@ -363,6 +375,26 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 	}
 	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
 	out := &RecordedFinding{}
+	facts := append([]int64(nil), in.FactIDs...)
+	if in.SupportingFact != nil {
+		fact := in.SupportingFact
+		if in.IntentID <= 0 || strings.TrimSpace(fact.Summary) == "" || strings.TrimSpace(fact.Evidence) == "" || (fact.Confidence != "observed" && fact.Confidence != "inferred") {
+			return nil, errors.New("supporting_fact 需要真实意图、摘要、证据和 observed/inferred 可信度")
+		}
+		raw, err := json.Marshal(fact)
+		if err != nil || len(raw) > 128<<10 {
+			return nil, errors.New("supporting_fact 无效或过长")
+		}
+		var factID int64
+		if err = tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin) VALUES($1,'fact',$2,5,'confirmed',$3) RETURNING id`, in.ExplorationID, string(raw), in.Worker).Scan(&factID); err != nil {
+			return nil, err
+		}
+		if _, err = tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id) VALUES($1,$2,'yields',$3)`, in.ExplorationID, in.IntentID, factID); err != nil {
+			return nil, err
+		}
+		facts = append(facts, factID)
+	}
+	out.FactIDs = facts
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
 VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string(payload), in.Worker).Scan(&out.NodeID); err != nil {
 		return nil, err
@@ -376,6 +408,9 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 		if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id) VALUES($1,$2,$3,$4)`, in.ExplorationID, in.IntentID, RelYields, out.NodeID); err != nil {
 			return nil, err
 		}
+	}
+	if err := linkFactsTx(tx, in.ExplorationID, out.NodeID, facts); err != nil {
+		return nil, err
 	}
 	assets := in.AssetIDs
 	if assets == nil {

@@ -48,6 +48,22 @@ var infoGatherRiskContract = map[string]string{
 	"references/skyshield-import.schema.json": "53d1f0c5561167f2f1b71ed804660747cb5e25a02c1e888ca17878da4ec55066",
 }
 
+var infoGatherWordlistScripts = map[string]string{
+	"scripts/recon_pipeline.py":   "9991a5033e2ddd51c2c639af94ab73bb27c25a559a60f93911035811327bba04",
+	"scripts/web_probe_driver.py": "c8d37287e04cc7f66a8f9c9a5a0b4865ac625625c4b7f40837727ab2729c27f4",
+	"scripts/check_tools.py":      "bc2a335866f014769e9ffdab2019c309cde05d4f6c618b6649bfdfed265c9738",
+	"scripts/recon_wordlists.py":  "",
+}
+
+func (s *SkillStore) upgradeInfoGatherWordlists(ctx context.Context) error {
+	if err := s.upgradeInfoGatherScriptsVersion(ctx, infoGatherWordlistScripts, "builtin_info_gather_wordlists_v1/"); err != nil {
+		return err
+	}
+	return s.upgradeInfoGatherScriptsVersion(ctx, map[string]string{
+		"references/01-subdomain-enumeration.md": "9c7f9cccf18a8c2d68186a1df2246ad47f2235d73418624128257ad50570daaf",
+	}, "builtin_info_gather_wordlist_docs_v1/")
+}
+
 func planInfoGatherUpgrade(current, desired map[string]settings.SkillFile, original map[string]string) ([]settings.SkillFile, string) {
 	updates := make([]settings.SkillFile, 0, len(original))
 	for path, oldHash := range original {
@@ -185,29 +201,4 @@ var infoGatherEvidenceScripts = map[string]string{
 
 func (s *SkillStore) upgradeInfoGatherEvidenceScripts(ctx context.Context) error {
 	return s.upgradeInfoGatherScriptsVersion(ctx, infoGatherEvidenceScripts, "builtin_info_gather_evidence_v1/")
-}
-
-// Retry and crawler fixes apply only to the unchanged shipped collectors.
-var infoGatherSourceReliabilityScripts = map[string]string{
-	"scripts/subdomain_enum.py":   "b36ba03295dacbb89d87553019b935f627340830d15afa38f2a8c95ac049aa8f",
-	"scripts/org_assets.py":       "534b72cf82dc645ed93c1fb31efb33728a04189d5c85a71b9007c02d452f927b",
-	"scripts/web_probe_driver.py": "c8d37287e04cc7f66a8f9c9a5a0b4865ac625625c4b7f40837727ab2729c27f4",
-	"scripts/web_batch.py":        "81a8f7e7caecbf458e7622841de4dba0d8373f2e9ad461f3b9bf9e2751a6e4d3",
-	"scripts/recon_pipeline.py":   "9991a5033e2ddd51c2c639af94ab73bb27c25a559a60f93911035811327bba04",
-	"scripts/source_http.py":      "",
-}
-
-func (s *SkillStore) upgradeInfoGatherSourceReliabilityScripts(ctx context.Context) error {
-	return s.upgradeInfoGatherScriptsVersion(ctx, infoGatherSourceReliabilityScripts, "builtin_info_gather_source_reliability_v1/")
-}
-
-// Upgrade the checkpoint group atomically, preserving administrator edits.
-var infoGatherPortResumeScripts = map[string]string{
-	"scripts/scan_ports.py":     "a4a0c211dacceb185be7f0fe1cee0ab22190b97d295b750ac479002c8d1f1e2d",
-	"scripts/recon_pipeline.py": "79c95bee4c839ef426a311414d56b3acf9a00acdfc619d13e9e35335080c55c3",
-	"scripts/agentic_recon.py":  "81e716f008f15dac9f87beaf46c2cfe006d1de315975f7413402aaf03b20fb86",
-}
-
-func (s *SkillStore) upgradeInfoGatherPortResumeScripts(ctx context.Context) error {
-	return s.upgradeInfoGatherScriptsVersion(ctx, infoGatherPortResumeScripts, "builtin_info_gather_port_resume_v1/")
 }

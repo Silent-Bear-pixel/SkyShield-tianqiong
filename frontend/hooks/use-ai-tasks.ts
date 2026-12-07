@@ -6,9 +6,9 @@ import { useAuth } from "@/hooks/use-auth"
 import { AITaskService } from "@/services/ai-task.service"
 import type { AITaskAction, AITaskActivity } from "@/types/ai-task.types"
 
-export function useAITasks(before: string, enabled = true, filter?: { q?: string; status?: string; category?: string }) {
+export function useAITasks(before: string, enabled = true, filter?: { q?: string; status?: string; category?: string; workbenchKind?: import("@/types/workbench.types").WorkbenchKind }) {
   const user = useAuth().data?.user?.id
-  return useQuery({ queryKey: ["ai-tasks", "default-tenant", user, before, filter?.q ?? "", filter?.status ?? "", filter?.category ?? ""], queryFn: () => AITaskService.list(before, filter), enabled: Boolean(user && enabled), refetchInterval: enabled ? 5000 : false })
+  return useQuery({ queryKey: ["ai-tasks", "default-tenant", user, before, filter?.q ?? "", filter?.status ?? "", filter?.category ?? "", filter?.workbenchKind ?? "asm"], queryFn: () => AITaskService.list(before, filter), enabled: Boolean(user && enabled), refetchInterval: enabled ? 5000 : false })
 }
 
 export function useAITaskMutations() {

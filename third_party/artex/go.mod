@@ -65,3 +65,7 @@ require (
 replace github.com/lqqyt2423/go-mitmproxy => ../go-mitmproxy
 
 replace github.com/Autumn-27/norma => ../norma
+
+require github.com/yyhuni/lunafox/engine-go v0.0.0
+
+replace github.com/yyhuni/lunafox/engine-go => ../../engine-go

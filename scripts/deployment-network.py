@@ -39,7 +39,7 @@ def settings(root):
                 line = line[7:]
             key, separator, raw = line.partition('=')
             key = key.strip()
-            if separator and (key in PROXY_KEYS or key in ('PUBLIC_HOST', 'PUBLIC_PORT') or key.startswith('SKYSHIELD_')):
+            if separator and (key in PROXY_KEYS or key in ('PUBLIC_HOST', 'PUBLIC_PORT', 'OAST_HTTP_LISTEN') or key.startswith('SKYSHIELD_')):
                 values = shlex.split(raw, comments=True)
                 result[key] = ' '.join(values)
     result.update(os.environ)
@@ -281,7 +281,8 @@ def prepare(root, hub=False):
                            str(hosts) + ':/etc/hosts:ro', str(upstream_socket) + ':/var/run/docker-host.sock',
                            'network_socket:/run/skyshield-network'],
                   healthcheck=dict(test=['CMD', '/usr/local/bin/skyshield-network-helper', '--health-socket', '/run/skyshield-network/docker.sock'],
-                                   interval='3s', timeout='3s', retries=20), restart='unless-stopped')
+                                   interval='3s', timeout='3s', retries=20), restart='unless-stopped',
+                  logging={'driver': 'json-file', 'options': {'max-size': '10m', 'max-file': '3'}})
     # Bind-mounted files and environment snapshots are refreshed when network
     # settings change, even if the selected application image tag stays fixed.
     network_hash = hashlib.sha256(config_path.read_bytes() + resolv.read_bytes() + hosts.read_bytes()).hexdigest()

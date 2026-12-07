@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	"io"
 	"net"
 	"net/http"
@@ -84,11 +85,7 @@ func blockInternalDial(_, address string, _ syscall.RawConn) error {
 
 // notifyTransport handles direct connections and validates the actual dialed IP.
 var notifyTransport = func() *http.Transport {
-	t, ok := http.DefaultTransport.(*http.Transport)
-	if !ok || t == nil {
-		t = &http.Transport{}
-	}
-	clone := t.Clone()
+	clone := httpclient.CloneDefaultTransport()
 	clone.Proxy = nil
 	clone.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext
 	return clone
@@ -112,11 +109,7 @@ func SetHTTPProxyResolver(resolve func(*http.Request) (*url.URL, error)) {
 }
 
 var notificationProxyTransport = func() *http.Transport {
-	t, ok := http.DefaultTransport.(*http.Transport)
-	if !ok || t == nil {
-		t = &http.Transport{}
-	}
-	clone := t.Clone()
+	clone := httpclient.CloneDefaultTransport()
 	// A proxy is a trusted, explicitly configured relay and may be local.
 	// The destination is checked separately before handing it to the relay.
 	clone.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
@@ -130,6 +123,8 @@ var notificationProxyTransport = func() *http.Transport {
 type notificationRoundTripper struct{}
 
 func (notificationRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header = httpclient.DefaultHeaders(req.Header)
 	resolve := proxyResolver(http.ProxyFromEnvironment)
 	if box := notificationProxy.Load(); box != nil {
 		resolve = box.resolve

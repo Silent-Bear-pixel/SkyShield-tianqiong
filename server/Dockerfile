@@ -49,13 +49,15 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
 # changed or corrupted upstream archive cannot silently enter the image.
 FROM --platform=$BUILDPLATFORM alpine:3.23.2 AS ai-tools
 ARG TARGETARCH
-RUN apk add --no-cache ca-certificates unzip
+RUN apk add --no-cache ca-certificates curl unzip
 RUN set -eu; \
     mkdir -p /out/bin /out/licenses; \
     fetch_zip() { \
       name="$1"; version="$2"; checksum="$3"; \
       archive="${name}_${version}_linux_${TARGETARCH}.zip"; \
-      wget -q -T 60 -t 5 -O "/tmp/$archive" "https://github.com/projectdiscovery/${name}/releases/download/v${version}/${archive}"; \
+      curl --fail --location --retry 5 --retry-all-errors --retry-delay 2 \
+        --connect-timeout 20 --max-time 300 --output "/tmp/$archive" \
+        "https://github.com/projectdiscovery/${name}/releases/download/v${version}/${archive}"; \
       printf '%s  %s\n' "$checksum" "/tmp/$archive" | sha256sum -c -; \
       unzip -q "/tmp/$archive" "$name" -d /out/bin; \
       unzip -p "/tmp/$archive" LICENSE.md > "/out/licenses/$name.txt"; \
@@ -85,7 +87,9 @@ RUN set -eu; \
     fetch_zip katana 1.6.1 "$katana_sha"; \
     fetch_zip nuclei 3.4.10 "$nuclei_sha"; \
     archive="ffuf_2.2.1_linux_${TARGETARCH}.tar.gz"; \
-    wget -q -T 60 -t 5 -O "/tmp/$archive" "https://github.com/ffuf/ffuf/releases/download/v2.2.1/$archive"; \
+    curl --fail --location --retry 5 --retry-all-errors --retry-delay 2 \
+      --connect-timeout 20 --max-time 300 --output "/tmp/$archive" \
+      "https://github.com/ffuf/ffuf/releases/download/v2.2.1/$archive"; \
     printf '%s  %s\n' "$ffuf_sha" "/tmp/$archive" | sha256sum -c -; \
     tar -xzf "/tmp/$archive" -C /out/bin ffuf; \
     tar -xOf "/tmp/$archive" LICENSE > /out/licenses/ffuf.txt; \
@@ -98,19 +102,54 @@ WORKDIR /opt/skyshield-ai-node
 COPY server/ai-node/package.json server/ai-node/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
+# Build the same pinned intranet adapters as the native deployment. Python
+# environments must be created for the runtime distribution, never copied from
+# a developer's host interpreter or home directory.
+FROM debian:bookworm-20260112-slim AS intranet-tools
+RUN apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+    build-essential ca-certificates git libkrb5-dev pkg-config python3-dev python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /usr/local/go /usr/local/go
+RUN python3 -m venv /opt/intranet-installer \
+    && /opt/intranet-installer/bin/pip install --no-cache-dir uv==0.11.6
+ENV PATH="/opt/intranet-installer/bin:/usr/local/go/bin:$PATH" \
+    SKYSHIELD_INTRANET_TOOLS_DIR=/opt/skyshield/intranet-tools \
+    CGO_ENABLED=0
+WORKDIR /src
+COPY scripts/install-intranet-tools.py ./scripts/
+COPY scripts/intranet-fscan ./scripts/intranet-fscan
+COPY scripts/intranet-impacket ./scripts/intranet-impacket
+COPY scripts/intranet-netexec ./scripts/intranet-netexec
+RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=cache,target=/root/go/pkg/mod,sharing=locked \
+    --mount=type=cache,target=/root/.cache/go-build,sharing=locked \
+    python3 scripts/install-intranet-tools.py --only fscan
+RUN --mount=type=cache,target=/root/.cache/uv \
+    python3 scripts/install-intranet-tools.py --only bloodhound_mcp
+RUN --mount=type=cache,target=/root/.cache/uv \
+    python3 scripts/install-intranet-tools.py --only impacket
+RUN --mount=type=cache,target=/root/.cache/uv \
+    python3 scripts/install-intranet-tools.py --only netexec
+
 # ============================================
 # Go Server - runtime
 # ============================================
 FROM debian:bookworm-20260112-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+    && apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
     ca-certificates \
     chromium \
     curl \
     dnsutils \
+    docker.io \
     ffmpeg \
+    fonts-noto-cjk \
     git \
     jq \
+    libkrb5-3 \
     masscan \
     nmap \
     openssl \
@@ -130,6 +169,8 @@ WORKDIR /app
 
 COPY --from=ai-tools /out/bin/ /usr/local/bin/
 COPY --from=ai-tools /out/licenses/ /usr/share/doc/skyshield-ai-tools/
+COPY --from=intranet-tools /opt/skyshield/intranet-tools /opt/skyshield/intranet-tools
+ENV SKYSHIELD_INTRANET_TOOLS_DIR=/opt/skyshield/intranet-tools
 COPY --from=ai-node /usr/local/bin/node /usr/local/bin/node
 COPY --from=ai-node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=ai-node /opt/skyshield-ai-node/node_modules /usr/local/lib/skyshield-ai-node/node_modules

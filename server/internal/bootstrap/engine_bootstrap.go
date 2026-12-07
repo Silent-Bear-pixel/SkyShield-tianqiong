@@ -69,14 +69,7 @@ func RunEngineBootstrap(ctx context.Context, cfg *config.Config, migrationsFS em
 	}
 	var signatureVerifier engineinstall.DigestReferenceSignatureVerifier
 	if !installConfig.DevelopmentMode {
-		signatureVerifier, err = engineinstall.NewProductionSigstoreKeylessVerifier(engineinstall.SigstoreKeylessPolicy{
-			Repository: "yyhuni/lunafox",
-			Workflow:   ".github/workflows/public-validate.yml",
-			RefPattern: "refs/heads/main",
-		})
-		if err != nil {
-			return fmt.Errorf("initialize public Engine signature verifier: %w", err)
-		}
+		signatureVerifier = engineinstall.NewReleaseSignatureVerifier()
 	}
 	if signatureVerifier != nil {
 		signatureVerifier, err = engineinstall.WithSignatureRegistry(signatureVerifier, policy.transportRegistry)

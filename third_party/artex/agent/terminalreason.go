@@ -45,6 +45,7 @@ var reasonHint = map[harness.TerminalReason]string{
 	harness.ReasonHookStopped:       "工具或钩子主动停止继续执行，例如越界目标或禁用命令；请检查最后一条 tool_result 的拦截说明",
 	harness.ReasonAbortedStreaming:  "运行在模型输出流式生成阶段被取消",
 	harness.ReasonAbortedTools:      "运行在工具执行阶段被取消",
+	harness.ReasonPersistenceError:  "会话记录或检查点保存失败，运行已停止；此前成功保存的工具证据仍保留。请检查记录序列化、磁盘空间和写入权限，修复后从当前会话继续；未确认结果的调用需先核对，避免重复执行",
 }
 
 // terminalText renders a terminal event with no final text into a compact summary

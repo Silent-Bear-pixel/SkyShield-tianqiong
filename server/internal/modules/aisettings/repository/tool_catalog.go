@@ -108,6 +108,24 @@ func (s *ToolCatalogStore) SeedToolCatalog(ctx context.Context, items []settings
 			if err := tx.Exec(`INSERT INTO ai_tool_catalog(tenant_id,key,system,description,schema,agents,enabled,kind,exec,deferred) VALUES(?,?,?,?,?::jsonb,?::jsonb,?,?,?::jsonb,?) ON CONFLICT DO NOTHING`, assets.DefaultTenantID, item.Key, item.System, item.Description, string(item.Schema), string(agents), item.Enabled, item.Kind, string(item.Exec), item.Deferred).Error; err != nil {
 				return err
 			}
+			// Add optional dictionary inputs to existing native phase tools without
+			// changing administrator descriptions, bindings, disabled state or prose.
+			if item.Key == "run_info_gather_phase" {
+				var schema struct {
+					Properties map[string]json.RawMessage `json:"properties"`
+				}
+				if err := json.Unmarshal(item.Schema, &schema); err != nil {
+					return err
+				}
+				for _, name := range []string{"wordlist", "resolvers"} {
+					if len(schema.Properties[name]) == 0 {
+						continue
+					}
+					if err := tx.Exec(`UPDATE ai_tool_catalog SET schema=jsonb_set(schema,ARRAY['properties',?],?::jsonb,true) WHERE tenant_id=? AND key=? AND system AND kind='builtin' AND jsonb_typeof(schema->'properties')='object' AND NOT jsonb_exists(schema->'properties',?)`, name, string(schema.Properties[name]), assets.DefaultTenantID, item.Key, name).Error; err != nil {
+						return err
+					}
+				}
+			}
 		}
 		return nil
 	})

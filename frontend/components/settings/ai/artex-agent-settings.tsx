@@ -88,9 +88,11 @@ function AgentGridCard({
           {agent.description || "（无描述）"}
         </p>
         <div className="text-muted-foreground flex flex-wrap gap-1.5 text-[10px]">
+          {agent.key === "code_audit" ? <><span className="rounded border px-1.5 py-0.5">内置 CodeAudit</span><span className="rounded border px-1.5 py-0.5">源码审计工具</span></> : <>
           <span className="rounded border px-1.5 py-0.5">MCP {agent.mcp_count ?? 0}</span>
           <span className="rounded border px-1.5 py-0.5">Skill {agent.skill_count ?? 0}</span>
           <span className="rounded border px-1.5 py-0.5">工具 {agent.tool_count ?? 0}</span>
+          </>}
         </div>
       </button>
       {!agent.builtin && (

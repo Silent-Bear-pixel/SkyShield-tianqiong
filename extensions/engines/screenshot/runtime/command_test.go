@@ -2,6 +2,7 @@ package screenshotruntime
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	enginecontract "github.com/yyhuni/lunafox/engines/screenshot/contract"
@@ -18,6 +19,10 @@ func TestBuildHTTPXCommandUsesFixedScreenshotContract(t *testing.T) {
 		"-ho", "window-size=1280,720", "-ho", "force-device-scale-factor=1",
 		"-ob", "-esb", "-ehb", "-srd", "/workspace",
 	}
+	if len(command.args) < 2 || command.args[len(command.args)-2] != "-H" || !strings.HasPrefix(command.args[len(command.args)-1], "User-Agent: Mozilla/5.0") {
+		t.Fatal("missing default browser User-Agent")
+	}
+	want = append(want, command.args[len(command.args)-2:]...)
 	if !reflect.DeepEqual(command.args, want) {
 		t.Fatalf("HTTPX args = %#v, want %#v", command.args, want)
 	}

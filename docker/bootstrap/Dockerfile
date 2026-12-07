@@ -56,6 +56,14 @@ COPY --from=builder /src/extensions/workflows /usr/local/share/lunafox/workflows
 COPY docker/bootstrap/bootstrap.sh /usr/local/bin/lunafox-bootstrap
 COPY docker/bootstrap/cert-init.sh /usr/local/bin/lunafox-cert-init
 COPY docker/bootstrap/config-init.sh /usr/local/bin/lunafox-config-init
+COPY docker/bootstrap/release.sh /usr/local/bin/skyshield-release
+COPY docker/bootstrap/release-init.sh /usr/local/bin/skyshield-release-init
+COPY scripts/tianqiong-volume-preflight.sh /usr/local/bin/tianqiong-volume-preflight
+COPY compose.release.yaml engine-inventory.yaml /usr/local/share/skyshield/
+COPY resources/wordlists /usr/local/share/skyshield/wordlists
+COPY resources/fingerprints /usr/local/share/skyshield/fingerprints
+COPY resources/loki/loki-config.yaml /usr/local/share/skyshield/loki-config.yaml
+RUN chmod 0755 /usr/local/bin/skyshield-release /usr/local/bin/skyshield-release-init /usr/local/bin/tianqiong-volume-preflight
 RUN chmod 0755 /usr/local/bin/lunafox-bootstrap /usr/local/bin/lunafox-cert-init /usr/local/bin/lunafox-config-init /usr/local/bin/lunafox-upgrader
 
 # Compose selects explicit entrypoints for the long-running upgrader and the

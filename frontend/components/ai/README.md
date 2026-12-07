@@ -28,3 +28,18 @@ component tests cover panel navigation, historical position, on-demand records
 and live-result updates. Run focused Vitest, TypeScript, ESLint and UI foundation
 checks. Browser review should include a long run, several receipts from one
 section, dark mode, narrow screens, drag followed by polling, and reset layout.
+
+The ARTEX task/workbench graph always renders every loaded branch and shared
+fact. Stage columns represent roles, not a single chain; do not automatically
+filter to one finding as the graph grows. Each relation has separate source and
+target ports. Hover/selection highlights all ancestors and descendants while
+retaining other branches. Overview/readable zoom change the viewport only;
+polling and incoming findings preserve the user's zoom. Historical recovery
+remains explicitly labeled and never creates unsupported relationships.
+
+Workbench role columns are start → goal → intent → fact → finding/hint → end.
+Scope/end links are explicitly presentation-only; success requires proof. An
+active/paused run has a pending end, and failed/stopped executions also end.
+The graph API reports independent main-chat execution state as well as task
+state. Hover never changes topology, positions, handle geometry or edge z-index;
+noninteractive edges remain below cards so they cannot oscillate pointer focus.

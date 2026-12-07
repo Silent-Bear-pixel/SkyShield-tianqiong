@@ -600,10 +600,206 @@
     },
     {
       "id": "000086",
-      "slug": "ai_storage_cleanup",
-      "up": "000086_ai_storage_cleanup.up.sql",
-      "down": "000086_ai_storage_cleanup.down.sql",
-      "checksum": "sha256:73ffcf3213db1dbb5f3a1034cae023758223fa0eee8d41b500f999d049070fd2"
+      "slug": "security_workbenches",
+      "up": "000086_security_workbenches.up.sql",
+      "down": "000086_security_workbenches.down.sql",
+      "checksum": "sha256:5ecbcd88e839bc42e8ceae2383d890e067dc0590546d0a4174e7a298f83f6e19"
+    },
+    {
+      "id": "000087",
+      "slug": "workbench_navigation",
+      "up": "000087_workbench_navigation.up.sql",
+      "down": "000087_workbench_navigation.down.sql",
+      "checksum": "sha256:c153e3687ef67f11de2f060d572506dc0089910c14da27edec51777e83f3607e"
+    },
+    {
+      "id": "000088",
+      "slug": "code_audit_lifecycle",
+      "up": "000088_code_audit_lifecycle.up.sql",
+      "down": "000088_code_audit_lifecycle.down.sql",
+      "checksum": "sha256:fdfc88df24d85a26df8641b4431392ab022f7c18c5aff4da423b64ac92b6a84b"
+    },
+    {
+      "id": "000089",
+      "slug": "code_audit_project_findings",
+      "up": "000089_code_audit_project_findings.up.sql",
+      "down": "000089_code_audit_project_findings.down.sql",
+      "checksum": "sha256:162b0758676dc6f0483cf6717a18c871c808d033b2d7704bacefe0648c6a6c8e"
+    },
+    {
+      "id": "000090",
+      "slug": "code_audit_conversation_lifecycle",
+      "up": "000090_code_audit_conversation_lifecycle.up.sql",
+      "down": "000090_code_audit_conversation_lifecycle.down.sql",
+      "checksum": "sha256:4e827f7bc21756ace4446c81169c09db251b0e061edef2f12406d7b08a46d145"
+    },
+    {
+      "id": "000091",
+      "slug": "code_audit_workflow",
+      "up": "000091_code_audit_workflow.up.sql",
+      "down": "000091_code_audit_workflow.down.sql",
+      "checksum": "sha256:cb2842ec70708f2faa387e3f580da4c03ff1203156da99a904a798ee46ced842"
+    },
+    {
+      "id": "000092",
+      "slug": "code_audit_static_scans",
+      "up": "000092_code_audit_static_scans.up.sql",
+      "down": "000092_code_audit_static_scans.down.sql",
+      "checksum": "sha256:c91794e08896a1bd916a5693905067926c7758d54a744963175792c3ec9f9194"
+    },
+    {
+      "id": "000093",
+      "slug": "static_php_flow_engine",
+      "up": "000093_static_php_flow_engine.up.sql",
+      "down": "000093_static_php_flow_engine.down.sql",
+      "checksum": "sha256:9a2a7ee47acd73dbf6e61dd4c411d3281a791fdcaf3444f6830e870b64666149"
+    },
+    {
+      "id": "000094",
+      "slug": "code_audit_run_deletion",
+      "up": "000094_code_audit_run_deletion.up.sql",
+      "down": "000094_code_audit_run_deletion.down.sql",
+      "checksum": "sha256:fdf35e4103230eb9d1942e1793eb008181f1175b49b7fbfad5e78b3ce9aa7907"
+    },
+    {
+      "id": "000095",
+      "slug": "intranet_workbench",
+      "up": "000095_intranet_workbench.up.sql",
+      "down": "000095_intranet_workbench.down.sql",
+      "checksum": "sha256:c3c7c59e0f57715cb4021e1ce5864d3f042ea7d0aa117911ae71a678941884e7"
+    },
+    {
+      "id": "000096",
+      "slug": "intranet_scan_options",
+      "up": "000096_intranet_scan_options.up.sql",
+      "down": "000096_intranet_scan_options.down.sql",
+      "checksum": "sha256:b346a7602fbb852637dd1472407cba7651e0e62dd314e4cb45c4ef3f48df5919"
+    },
+    {
+      "id": "000097",
+      "slug": "workbench_chat_entry",
+      "up": "000097_workbench_chat_entry.up.sql",
+      "down": "000097_workbench_chat_entry.down.sql",
+      "checksum": "sha256:d52e19da26bca522a8a5ee6cebf46315aff6ed75abfe318be7a9cbce19cf318a"
+    },
+    {
+      "id": "000098",
+      "slug": "ai_task_resume_budget",
+      "up": "000098_ai_task_resume_budget.up.sql",
+      "down": "000098_ai_task_resume_budget.down.sql",
+      "checksum": "sha256:b70d941bc0f7ddcf1dca99f4820110a4acdb876f29747dcf68e90031dac89e7e"
+    },
+    {
+      "id": "000099",
+      "slug": "ai_unlimited_execution",
+      "up": "000099_ai_unlimited_execution.up.sql",
+      "down": "000099_ai_unlimited_execution.down.sql",
+      "checksum": "sha256:e6e5a25167f399f30fd25fcadacb2e214ea40b7604595af0d285d2e02e10c3c6"
+    },
+    {
+      "id": "000100",
+      "slug": "firmware_workbench",
+      "up": "000100_firmware_workbench.up.sql",
+      "down": "000100_firmware_workbench.down.sql",
+      "checksum": "sha256:3f0b18b4f9a0188d24a4834bace113da5798c369be203826d03f3b84b9450486"
+    },
+    {
+      "id": "000101",
+      "slug": "firmware_deletion",
+      "up": "000101_firmware_deletion.up.sql",
+      "down": "000101_firmware_deletion.down.sql",
+      "checksum": "sha256:74ed0332907d437bd162e68a1559603122a8eeed4169b190f3638760cc5d277b"
+    },
+    {
+      "id": "000102",
+      "slug": "evidence_recordings",
+      "up": "000102_evidence_recordings.up.sql",
+      "down": "000102_evidence_recordings.down.sql",
+      "checksum": "sha256:93d4986a5a7ed03cc4396f2e5acc495ccceb5af07ce20b8e37ee5b612da51d38"
+    },
+    {
+      "id": "000103",
+      "slug": "recording_test_runs",
+      "up": "000103_recording_test_runs.up.sql",
+      "down": "000103_recording_test_runs.down.sql",
+      "checksum": "sha256:fb0b383c63c1580b2acae7180c36aefe8eb157a799a53e2218ea99458e3d2296"
+    },
+    {
+      "id": "000104",
+      "slug": "retire_screen_recording",
+      "up": "000104_retire_screen_recording.up.sql",
+      "down": "000104_retire_screen_recording.down.sql",
+      "checksum": "sha256:cecd93f062fa03c11fb7ea4c7a394a9043d722aa911c80db883b228e4b84d934"
+    },
+    {
+      "id": "000105",
+      "slug": "firmware_vulnerability_management",
+      "up": "000105_firmware_vulnerability_management.up.sql",
+      "down": "000105_firmware_vulnerability_management.down.sql",
+      "checksum": "sha256:b155dc2e4ea2ee58331667da816a3d57174499b74d234e93cb474649b4877b63"
+    },
+    {
+      "id": "000106",
+      "slug": "intranet_inventory_ports",
+      "up": "000106_intranet_inventory_ports.up.sql",
+      "down": "000106_intranet_inventory_ports.down.sql",
+      "checksum": "sha256:9211348cfa5153f6829a52b8f26670b5b4685ecca9b7c552b0c258f059f54d94"
+    },
+    {
+      "id": "000107",
+      "slug": "intranet_full_port_range",
+      "up": "000107_intranet_full_port_range.up.sql",
+      "down": "000107_intranet_full_port_range.down.sql",
+      "checksum": "sha256:960bee3818f8f1463674c2a9d1d79ccbee12f2ffbce9ed21237633bc16f8c8a9"
+    },
+    {
+      "id": "000108",
+      "slug": "intranet_target_inputs",
+      "up": "000108_intranet_target_inputs.up.sql",
+      "down": "000108_intranet_target_inputs.down.sql",
+      "checksum": "sha256:66d104d898226c8931bf254b99da2b07c40db12bb4bdc1de4406a9b768053021"
+    },
+    {
+      "id": "000109",
+      "slug": "intranet_project_target_limits",
+      "up": "000109_intranet_project_target_limits.up.sql",
+      "down": "000109_intranet_project_target_limits.down.sql",
+      "checksum": "sha256:689ec0255c2da71ab210236e864fe708786dc547354003ee27755eed832c6b93"
+    },
+    {
+      "id": "000110",
+      "slug": "ai_resource_cleanup",
+      "up": "000110_ai_resource_cleanup.up.sql",
+      "down": "000110_ai_resource_cleanup.down.sql",
+      "checksum": "sha256:2af35bedb1eee67b6a0ddc0312d423ecbab58147e4fe67179f3343aa1f6f177c"
+    },
+    {
+      "id": "000111",
+      "slug": "space_search_providers",
+      "up": "000111_space_search_providers.up.sql",
+      "down": "000111_space_search_providers.down.sql",
+      "checksum": "sha256:dff633bc288004a980e293230f1c9279f1753b55b353f09cfdb0ab7e30c03a19"
+    },
+    {
+      "id": "000112",
+      "slug": "ai_resource_deletion_scope",
+      "up": "000112_ai_resource_deletion_scope.up.sql",
+      "down": "000112_ai_resource_deletion_scope.down.sql",
+      "checksum": "sha256:deabe117cc4b4816ddbad86958fef26d225a4e668c7ad0a6119571e2c3e18ee3"
+    },
+    {
+      "id": "000113",
+      "slug": "retire_scopesentry_builtin_skill",
+      "up": "000113_retire_scopesentry_builtin_skill.up.sql",
+      "down": "000113_retire_scopesentry_builtin_skill.down.sql",
+      "checksum": "sha256:f0c790aea6324c5b3c36085c77c6cdaf837e488667ef0a885654b6c60052c6b8"
+    },
+    {
+      "id": "000114",
+      "slug": "retire_scopesentry_default_mcp",
+      "up": "000114_retire_scopesentry_default_mcp.up.sql",
+      "down": "000114_retire_scopesentry_default_mcp.down.sql",
+      "checksum": "sha256:493179685ce7b21398cf0577438124fe4e8f2bf7f8cd7bdb11a9f528666a175d"
     }
   ]
 }

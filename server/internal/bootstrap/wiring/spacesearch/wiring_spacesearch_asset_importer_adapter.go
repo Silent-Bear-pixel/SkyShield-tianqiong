@@ -81,7 +81,7 @@ func (a *spacesearchAssetImporterAdapter) Import(ctx context.Context, command sp
 		}
 	}
 	if len(result.AssetIDs) == 0 {
-		return result, errors.New("FOFA result produced no assets")
+		return result, errors.New("search result produced no assets")
 	}
 	return result, nil
 }

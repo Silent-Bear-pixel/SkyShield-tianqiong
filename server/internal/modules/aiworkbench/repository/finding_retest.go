@@ -23,14 +23,17 @@ func (s *TaskStore) CreateFindingRetest(ctx context.Context, user int, findingID
 			return err
 		}
 		var taskID int64
-		var title string
+		var title, workbenchKind string
 		var snapshot []byte
-		err := tx.Raw(`SELECT task.id,COALESCE(NULLIF(f.name,''),NULLIF(f.vulnclass,''),'未分类'),jsonb_build_object('finding',to_jsonb(f),'task',jsonb_build_object('id',task.id::text,'name',task.name,'goal',task.goal,'description',task.description,'target_id',task.target_id),'assets',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',a.id::text,'type',a.asset_type,'label',a.label,'attributes',a.attributes) ORDER BY a.id) FROM tianqiong_ai.exploration_anchors anchor JOIN asset_entity a ON a.id=anchor.asset_id AND a.tenant_id=task.tenant_id WHERE anchor.node_id=f.node_id),'[]'::jsonb),'constraints',COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM tianqiong_ai.task_constraints c WHERE c.exploration_id=task.exploration_id),'[]'::jsonb)) FROM tianqiong_ai.findings f JOIN ai_task task ON task.id=f.task_id WHERE f.id=? AND task.tenant_id=? AND task.owner_user_id=? AND task.deleted_at IS NULL AND (task.original_target_id IS NULL OR EXISTS(SELECT 1 FROM target WHERE id=task.target_id AND deleted_at IS NULL)) FOR UPDATE OF f FOR SHARE OF task`, findingID, assets.DefaultTenantID, user).Row().Scan(&taskID, &title, &snapshot)
+		err := tx.Raw(`SELECT task.id,task.workbench_kind,COALESCE(NULLIF(f.name,''),NULLIF(f.vulnclass,''),'未分类'),jsonb_build_object('finding',to_jsonb(f),'task',jsonb_build_object('id',task.id::text,'name',task.name,'goal',task.goal,'description',task.description,'target_id',task.target_id),'assets',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',a.id::text,'type',a.asset_type,'label',a.label,'attributes',a.attributes) ORDER BY a.id) FROM tianqiong_ai.exploration_anchors anchor JOIN asset_entity a ON a.id=anchor.asset_id AND a.tenant_id=task.tenant_id WHERE anchor.node_id=f.node_id),'[]'::jsonb),'constraints',COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM tianqiong_ai.task_constraints c WHERE c.exploration_id=task.exploration_id),'[]'::jsonb)) FROM tianqiong_ai.findings f JOIN ai_task task ON task.id=f.task_id WHERE f.id=? AND task.tenant_id=? AND task.owner_user_id=? AND task.deleted_at IS NULL AND (task.original_target_id IS NULL OR EXISTS(SELECT 1 FROM target WHERE id=task.target_id AND deleted_at IS NULL)) FOR UPDATE OF f FOR SHARE OF task`, findingID, assets.DefaultTenantID, user).Row().Scan(&taskID, &workbenchKind, &title, &snapshot)
 		if errors.Is(err, sql.ErrNoRows) {
 			return aiapp.ErrTaskNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if workbenchKind != "asm" {
+			return aiapp.ErrStaticAuditRetest
 		}
 		row := tx.Raw(`SELECT `+retestColumns+` FROM ai_finding_retest r WHERE r.finding_id=? AND r.tenant_id=? AND r.owner_user_id=? AND r.status IN ('pending','running')`, findingID, assets.DefaultTenantID, user).Scan(&result)
 		if row.Error != nil {

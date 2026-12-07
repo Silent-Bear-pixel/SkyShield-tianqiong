@@ -15,7 +15,9 @@ func DefaultAgentOptions(key string) AgentOptions {
 		out.InteractiveShell = true
 	}
 	if key == "reporter" {
-		out.TriggerRunMode = "parallel"
+		// Reports share model capacity with the task that produced the findings.
+		// Keep each report independent, but process the automatic jobs serially.
+		out.TriggerMaxParallel = 1
 		out.TriggerMergeMode = "none"
 	}
 	return out

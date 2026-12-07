@@ -68,8 +68,11 @@ func TestEnsureRuntimeVersionConsistency(t *testing.T) {
 		t.Fatalf("expected leading-v RELEASE_VERSION to be rejected by consistency check")
 	}
 
-	if err := ensureRuntimeVersionConsistency("1.2.4", "1.2.3"); err == nil {
-		t.Fatalf("expected mismatch between RELEASE_VERSION and AGENT_VERSION")
+	if err := ensureRuntimeVersionConsistency("0.1.0", "0.0.1-alpha.229"); err != nil {
+		t.Fatalf("product version must be independent of the upstream Agent: %v", err)
+	}
+	if err := ensureRuntimeVersionConsistency("0.1.0", "invalid"); err == nil {
+		t.Fatal("invalid Agent version accepted")
 	}
 }
 

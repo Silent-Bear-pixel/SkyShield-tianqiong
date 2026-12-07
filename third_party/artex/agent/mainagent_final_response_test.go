@@ -40,3 +40,27 @@ func TestTaskMainChatRecoversReasoningOnlyCompletion(t *testing.T) {
 		})
 	}
 }
+
+func TestManagedMainChatLeavesReasoningOnlyStopToWorkflow(t *testing.T) {
+	for _, syncMode := range []bool{false, true} {
+		t.Run(map[bool]string{false: "stream", true: "complete"}[syncMode], func(t *testing.T) {
+			calls := 0
+			provider := captureUsageProvider{stream: func(_ context.Context, yield func(llm.StreamEvent, error) bool) {
+				calls++
+				for _, event := range []llm.StreamEvent{{Type: llm.SEThinkingDelta, Text: "more checks needed"}, {Type: llm.SEMessageDelta, StopReason: "end_turn"}, {Type: llm.SEMessageStop}} {
+					if !yield(event, nil) {
+						return
+					}
+				}
+			}}
+			main := NewMainAgent(provider, "fixture", t.TempDir(), nil, 100000, 0)
+			main.SetManagedCompletion(true)
+			main.SetNonStreaming(func() bool { return syncMode })
+			ctx := WithHostPolicy(context.Background(), HostPolicy{AllowWebFetch: false, TransformTools: func(context.Context, string, []tool.CoreTool) []tool.CoreTool { return []tool.CoreTool{} }})
+			reply, err := main.Chat(ctx, 17, 0, nil, (&db.DB{}).Exploration(17), "audit", "continue", nil, nil, nil, nil, nil)
+			if err != nil || calls != 1 || reply != "" {
+				t.Fatalf("unexpected tool-free finalization: calls=%d reply=%q err=%v", calls, reply, err)
+			}
+		})
+	}
+}

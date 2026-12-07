@@ -17,6 +17,14 @@ SPEC.loader.exec_module(updater)
 
 
 class ScriptUpdateTests(unittest.TestCase):
+    def test_compose_preserves_local_data_mounts_across_upgrade(self):
+        override = self.root / ".local/compose.local.yaml"
+        override.parent.mkdir(exist_ok=True)
+        override.write_text("services: {}\n")
+        for base_only in (False, True):
+            args = updater.compose(base_only=base_only)
+            self.assertEqual(args[-2:], ["-f", override])
+
     def setUp(self):
         work = self.enterContext(tempfile.TemporaryDirectory(prefix="skyshield-update-test-"))
         self.root = Path(work) / "deployment"

@@ -15,10 +15,11 @@ import (
 // NativeLocalTools keeps the original Norma file, Bash, background-task and PTY
 // handlers. Only their execution boundary changes for the hosted ASM product.
 type NativeLocalTools struct {
-	client  *ailocal.Client
-	relay   *httpoutbound.LocalRelay
-	release func()
-	tmpDir  string
+	client          *ailocal.Client
+	relay           *httpoutbound.LocalRelay
+	release         func()
+	tmpDir          string
+	httpDefaultsDir string
 }
 
 func NewNativeLocalTools(ctx context.Context, workspace string) (*NativeLocalTools, error) {
@@ -75,29 +76,45 @@ func newNativeLocalToolsWithInterpreter(ctx context.Context, workspace, interpre
 	if relay.CABundle() != "" {
 		paths = append(paths, relay.CABundle())
 	}
+	defaults, httpEnvironment, err := writeHTTPClientDefaults(filepath.Join(workspace, ".tmp"))
+	if err != nil {
+		relay.Close()
+		return nil, err
+	}
+	defer func() {
+		if !transferred {
+			_ = os.RemoveAll(defaults)
+		}
+	}()
 	environment := append(relay.Environment(), "TMPDIR="+shortTmp)
+	environment = append(environment, httpEnvironment...)
 	client, err := ailocal.NewClientWithReadPaths(ctx, workspace, "", environment, paths)
 	if err != nil {
 		relay.Close()
 		return nil, err
 	}
 	transferred = true
-	return &NativeLocalTools{client: client, relay: relay, release: release, tmpDir: short}, nil
+	return &NativeLocalTools{client: client, relay: relay, release: release, tmpDir: short, httpDefaultsDir: defaults}, nil
 }
 func (n *NativeLocalTools) Close() {
 	if n != nil {
 		n.client.Close()
 		n.relay.Close()
 		_ = os.RemoveAll(n.tmpDir)
+		if n.httpDefaultsDir != "" {
+			_ = os.RemoveAll(n.httpDefaultsDir)
+		}
 		if n.release != nil {
 			n.release()
 		}
 	}
 }
 func (n *NativeLocalTools) Tools(interactive bool) []tool.CoreTool {
-	tools := append(n.client.Tools(interactive), tool.NewWebFetch(tool.WebFetchConfig{Proxy: n.relay.URL(), CACert: n.relay.CABundle()}))
+	tools := append(n.client.Tools(interactive), tool.NewWebFetch(tool.WebFetchConfig{Proxy: n.relay.URL(), RequireProxy: true, CACert: n.relay.CABundle()}))
 	for i, item := range tools {
 		switch item.Name() {
+		case "Bash", "shell_open":
+			tools[i] = agent.DecorateTool(item, item.Description()+"\nHTTP 客户端默认使用本轮环境变量 SKYSHIELD_HTTP_USER_AGENT 的浏览器 User-Agent；curl、Python requests/httpx/urllib 已配置默认值；其他 HTTP 客户端须显式设置该 User-Agent，并沿用 HTTP_PROXY/HTTPS_PROXY。用户指定的请求头优先，JSON、SSE 等接口须保留各自的 Content-Type/Accept。", item.InputSchema())
 		case "TaskOutput", "TaskList", "TaskStop", "Monitor":
 			tools[i] = agent.DecorateTool(item, item.Description()+"\n后台任务编号只属于当前执行器/本轮运行。不要直接复用历史对话中的旧 task_id；先用 TaskList 核对当前任务。旧运行的输出文件只有仍存在时才能用 Read 读取，不要为补输出自动重跑有副作用的命令。", item.InputSchema())
 		}

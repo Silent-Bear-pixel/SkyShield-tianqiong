@@ -110,9 +110,9 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				key = ev.ToolTiming.Occurrence
 			}
 			toolNames[key] = ev.ToolUse.Name
-			in := string(ev.ToolUse.Input)
+			in := string(ev.ToolUse.ToolInput())
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
-			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
+			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.ToolInput())
 			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID, ToolTiming: ev.ToolTiming,
 				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in})
 		case harness.KindToolStarted:

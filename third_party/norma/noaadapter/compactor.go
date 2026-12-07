@@ -17,8 +17,6 @@ type Compactor struct {
 	overflow overflowState
 }
 
-func (c *Compactor) ContextWindowTokens() int { return c.sess.Config().ModelContextLimit }
-
 // Pre is a no-op on the history.
 //
 // The built-in compaction rewrites messages here; noa must not. Message
@@ -43,32 +41,10 @@ func (c *Compactor) IsOverflow(err error) bool {
 	if !compaction.IsOverflow(err) {
 		return false
 	}
+	// This is the harness callback that still has the provider error. Reactive
+	// only receives messages, so remember the advertised limit here.
 	c.overflow.learn(ParseOverflowWindow(err.Error()))
 	return true
-}
-
-func (c *Compactor) SetRequestBudget(overhead, output int) {
-	c.sess.mu.Lock()
-	defer c.sess.mu.Unlock()
-	c.sess.overhead = max(0, overhead)
-	if output <= 0 {
-		output = 8192
-	}
-	c.sess.outputReservation = output
-}
-
-// A task can switch model profiles between turns. The archive stays intact.
-func (c *Compactor) SetContextWindow(window int) {
-	if window <= 0 {
-		return
-	}
-	c.sess.mu.Lock()
-	defer c.sess.mu.Unlock()
-	if c.sess.cfg.ModelContextLimit != window {
-		c.sess.emergencyFloor = 0
-		c.overflow.reset()
-	}
-	c.sess.cfg.ModelContextLimit = window
 }
 
 // Reactive recovers from a prompt-too-long error.
@@ -84,17 +60,14 @@ func (c *Compactor) Reactive(ctx context.Context, msgs []llm.Message) ([]llm.Mes
 	// measuring against it would show progress on every attempt and never admit
 	// that arming changed nothing.
 	before := c.sess.sentTokens()
-	if before > 0 {
-		before += c.sess.overhead + c.sess.outputReservation
-	}
 
 	c.overflow.arm(c.sess.Config().ModelContextLimit)
 	floor := c.overflow.armedFloor()
 	c.sess.setEmergencyFloor(floor)
 
-	after := estimateMessages(c.View(ctx, msgs)) + c.sess.overhead + c.sess.outputReservation
+	after := estimateMessages(c.View(ctx, msgs))
 
-	shrank := before > 0 && after < before
+	shrank := before == 0 || after < before
 	fits := floor == 0 || after <= floor
 	if !shrank || !fits {
 		// Nothing more to give. Returning true here would promise a smaller
@@ -109,5 +82,16 @@ func (c *Compactor) Reactive(ctx context.Context, msgs []llm.Message) ([]llm.Mes
 
 // estimateMessages sizes a rebuilt request.
 func estimateMessages(msgs []llm.Message) int {
-	return llm.EstimateMessageTokens(msgs)
+	total := 0
+	for _, m := range msgs {
+		for _, b := range m.Content {
+			total += len(b.Text) / 4
+			total += len(b.Thinking) / 4
+			total += len(b.Input) / 4
+			for _, inner := range b.Content {
+				total += len(inner.Text) / 4
+			}
+		}
+	}
+	return total
 }

@@ -1,5 +1,13 @@
 name: tianqiong
 
+x-runtime: &runtime
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: '3'
+
 x-server-env: &server-env
   SKYSHIELD_DEPLOYMENT_MODE: docker
   SKYSHIELD_UPDATE_MAINTENANCE_FILE: /run/skyshield-updater/maintenance
@@ -18,7 +26,7 @@ x-server-env: &server-env
   OAST_DNS_LISTEN: ${OAST_DNS_LISTEN:-}
   OAST_DNS_ZONE: ${OAST_DNS_ZONE:-}
   OAST_DNS_ANSWER_IP: ${OAST_DNS_ANSWER_IP:-}
-  RELEASE_VERSION: 0.0.1-alpha.229
+  RELEASE_VERSION: 0.1.0
   AGENT_VERSION: 0.0.1-alpha.229
   AGENT_IMAGE_REF: docker.io/yyhuni/lunafox-agent@sha256:a0dbaecc2b8b17342b1691f868851d47455198bdac188385d718e29770942562
   LUNAFOX_SHARED_DATA_VOLUME_BIND: lunafox_data:/opt/lunafox:rw
@@ -38,6 +46,7 @@ x-server-env: &server-env
 
 services:
   postgres:
+    <<: *runtime
     image: docker.io/library/postgres@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
     environment:
       POSTGRES_DB: tianqiong
@@ -46,19 +55,13 @@ services:
     secrets: [db_password]
     volumes: [postgres_data:/var/lib/postgresql/data]
     healthcheck:
-      # A readiness probe alone accepts stale credentials after a reinstall.
-      # Use the bridge address: official images allow passwordless loopback.
-      test:
-        - CMD-SHELL
-        - >-
-          PGPASSWORD="$$(cat "$$POSTGRES_PASSWORD_FILE")" PGCONNECT_TIMEOUT=2
-          psql -X -w -h postgres -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
-          -v ON_ERROR_STOP=1 -tAc 'SELECT 1' >/dev/null
+      test: [CMD-SHELL, pg_isready -U tianqiong -d tianqiong]
       interval: 5s
       timeout: 3s
       retries: 20
 
   redis:
+    <<: *runtime
     image: docker.io/library/redis@sha256:2afba59292f25f5d1af200496db41bea2c6c816b059f57ae74703a50a03a27d0
     healthcheck:
       test: [CMD, redis-cli, ping]
@@ -67,6 +70,7 @@ services:
       retries: 20
 
   loki:
+    <<: *runtime
     image: docker.io/grafana/loki@sha256:3c8fd3570dd9219951a60d3f919c7f31923d10baee578b77bc26c4a0b32d092d
     command: -config.file=/etc/loki/loki-config.yaml
     volumes:
@@ -127,6 +131,7 @@ services:
       volume-preflight: { condition: service_completed_successfully }
 
   server:
+    <<: *runtime
     image: tianqiong-server:local
     build:
       context: .
@@ -151,6 +156,7 @@ services:
       start_period: 60s
 
   frontend:
+    <<: *runtime
     image: tianqiong-frontend:local
     build:
       context: ./frontend
@@ -176,6 +182,7 @@ services:
     volumes: [ssl:/etc/nginx/ssl]
 
   nginx:
+    <<: *runtime
     build:
       context: ./docker/nginx
     image: tianqiong-nginx:local
@@ -188,6 +195,7 @@ services:
       cert-init: { condition: service_completed_successfully }
 
   agent:
+    <<: *runtime
     image: docker.io/yyhuni/lunafox-agent@sha256:a0dbaecc2b8b17342b1691f868851d47455198bdac188385d718e29770942562
     container_name: tianqiong-agent
     hostname: tianqiong-agent

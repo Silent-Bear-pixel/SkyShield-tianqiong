@@ -16,20 +16,22 @@ The default URL is `http://127.0.0.1:3000`. Use `./local.sh status` and `./local
 
 ## Docker deployment
 
-Install Docker Engine, the Compose plugin and OpenSSL, then run:
+The v0.1.0 release supports **Linux amd64 with Docker Engine 28 or newer**. Docker is the only host dependency; Compose, initialization tools, dictionaries and security tools are supplied by images.
 
 ```bash
-./docker.sh                 # build and start from local source
-./docker.sh pull            # pull published Docker Hub images and start
+docker run --rm -i -v /var/run/docker.sock:/var/run/docker.sock \
+  -e PUBLIC_HOST=YOUR_SERVER_IP -e PUBLIC_PORT=8443 \
+  --entrypoint /usr/local/bin/skyshield-release \
+  solder110/skyshield-bootstrap:v0.1.0 up
 ```
 
-The default URL is `https://127.0.0.1:8443` with a self-signed certificate. See [.env.example](.env.example) and the [Docker guide](docs/15-Docker一键部署.md). Use `./docker.sh status`, `./docker.sh logs`, and `./docker.sh stop` to manage the stack.
+Alternatively, download `deploy.sh` from the Release and run `PUBLIC_HOST=YOUR_SERVER_IP sh deploy.sh`. Use `status`, `logs server`, `stop` and `start` as script arguments. Open `https://YOUR_SERVER_IP:8443` (self-signed certificate). A fresh installation uses `admin` / `admin`; change the password after login.
 
-Published images use the `solder110/skyshield-server`, `skyshield-frontend`, `skyshield-bootstrap` and `skyshield-nginx` repositories. `latest` is the default; set `SKYSHIELD_IMAGE_TAG` to a published `sha-<commit>` tag to pin a version. The current release targets `linux/amd64`.
+Five application images and eight current-source Engine runtimes are published under `solder110/skyshield-*`. Engine packages and runtime indexes use immutable digests and GitHub OIDC signatures. The closed upstream LunaFox Agent is pulled directly from its original repository under [its own terms](NOTICE-CLOSED-ARTIFACTS.md).
 
-Database, JWT and AI encryption keys are generated once in `.local/secrets` and reused. Back up those keys; never commit them. Local data, secrets and build outputs are excluded from Git and Docker build contexts.
+Database, JWT and AI encryption secrets are randomly generated on first startup in the `tianqiong_secrets` Docker volume. Images contain no development credentials or user data. Configure model and search-provider API keys after deployment. Firmware analysis uses an isolated worker and a named data volume, without absolute host directories.
 
-The Docker stack uses a separately distributed closed-source LunaFox Agent image. It is not included in this repository and is subject to [its own terms](NOTICE-CLOSED-ARTIFACTS.md). Verify its terms and use an isolated Docker environment before deployment.
+The portable release uses bridge networking. Source builds and the existing host-network adapter remain available through `./docker.sh`. Existing installations need backup and manual migration of secrets and data before switching deployment modes. See the [Docker guide](docs/15-Docker一键部署.md).
 
 ## System updates
 

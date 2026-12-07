@@ -6,7 +6,7 @@ import type { UpdateHTTPProxySettingsRequest } from "@/types/http-proxy-settings
 export const httpProxySettingsKey = ["system-http-proxy-settings"] as const
 
 export function useHTTPProxySettings() {
-  return useQuery({ queryKey: httpProxySettingsKey, queryFn: () => HTTPProxySettingsService.get() })
+  return useQuery({ queryKey: httpProxySettingsKey, queryFn: () => HTTPProxySettingsService.get(), refetchInterval: 15_000 })
 }
 
 export function useUpdateHTTPProxySettings() {

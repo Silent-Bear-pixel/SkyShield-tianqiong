@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	"io"
 	"net/http"
 	"net/url"
@@ -22,6 +23,8 @@ import (
 type WebFetchConfig struct {
 	// Proxy, when set, routes requests through this http(s) proxy URL. Empty = direct.
 	Proxy string
+	// RequireProxy forbids a direct retry for a host-managed network policy.
+	RequireProxy bool
 	// CACert, when set, is a path to a PEM CA certificate added to the system
 	// trust pool. This lets WebFetch *verify* HTTPS fetched through a MITM/recording
 	// proxy that re-signs certificates with its own CA — the proper alternative to
@@ -94,7 +97,7 @@ func newFetchClient(cfg WebFetchConfig) *http.Client {
 			}
 		}
 	}
-	return &http.Client{Transport: tr}
+	return &http.Client{Transport: httpclient.WithBrowserHeaders(tr)}
 }
 
 // proxyLikelyErr reports whether a fetch error is the kind a recording/MITM proxy
@@ -162,7 +165,7 @@ func webFetchRunner(cfg WebFetchConfig) func(context.Context, json.RawMessage, *
 	// it bypasses the configured proxy so a recording/MITM hiccup doesn't fail an
 	// otherwise-reachable URL. nil when no proxy is configured (nothing to bypass).
 	var direct *http.Client
-	if cfg.Proxy != "" {
+	if cfg.Proxy != "" && !cfg.RequireProxy {
 		direct = newFetchClient(WebFetchConfig{InsecureTLS: cfg.InsecureTLS})
 	}
 	return func(ctx context.Context, input json.RawMessage, _ *ToolContext) (Result, error) {
@@ -185,14 +188,14 @@ func webFetchRunner(cfg WebFetchConfig) func(context.Context, json.RawMessage, *
 		if err != nil {
 			return Errorf("Error: " + err.Error()), nil
 		}
-		req.Header.Set("user-agent", "norma/0.4")
+		req.Header.Set("User-Agent", httpclient.RandomUserAgent())
 		resp, err := client.Do(req)
 		// One direct retry when the proxied attempt failed for a proxy-caused reason.
 		// A non-proxy error (bad host, caller timeout/cancel) is returned as-is — a
 		// direct retry wouldn't fix it. The direct response is NOT captured by the proxy.
 		if err != nil && direct != nil && proxyLikelyErr(err) {
 			if r2, e2 := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil); e2 == nil {
-				r2.Header.Set("user-agent", "norma/0.4")
+				r2.Header.Set("User-Agent", req.UserAgent())
 				if resp2, err2 := direct.Do(r2); err2 == nil {
 					resp, err = resp2, nil
 				} else {

@@ -17,6 +17,7 @@ type Request struct {
 	WorkingDir     string          `json:"working_dir"`
 	OutputDir      string          `json:"output_dir"`
 	MaxOutputChars int             `json:"max_output_chars"`
+	DeferCapture   bool            `json:"defer_capture,omitempty"`
 	ToolUseID      string          `json:"tool_use_id"`
 	AgentID        string          `json:"agent_id"`
 	Env            []string        `json:"env,omitempty"`

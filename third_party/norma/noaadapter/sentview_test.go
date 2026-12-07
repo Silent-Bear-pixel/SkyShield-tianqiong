@@ -309,6 +309,33 @@ func TestTruncationDoesNotFireOnARequestThatFits(t *testing.T) {
 // The provider tells us the truth and we throw it away.
 // ---------------------------------------------------------------------------
 
+// The rendered nudge and ref tags consume space too. A raw projection can be
+// below the valve threshold while the actual request is already over budget.
+func TestRequestOverheadTriggersEmergencyTruncation(t *testing.T) {
+	const window = 40000
+	sess := simSession(t, window)
+	msgs := []llm.Message{userText("inspect these files")}
+	for i := range 8 {
+		id := fmt.Sprintf("read-%d", i)
+		msgs = append(msgs, assistantWith(toolUse(id, "Read", `{}`)), toolResult(id, strings.Repeat("x", 18900)))
+	}
+	original, _ := json.Marshal(msgs)
+	cores, _ := Project(msgs)
+	raw := estimateProjectedTokens(cores, sess.State(), sess.Config())
+	if raw >= int(float64(window)*sess.Config().Truncate.Threshold) {
+		t.Fatalf("fixture already triggers on the raw projection: %d", raw)
+	}
+	view := sess.View(msgs)
+	if sess.lastTruncatedCount == 0 || estimateMessages(view) >= window {
+		t.Fatalf("request overhead ignored: raw=%d sent=%d truncated=%d", raw, estimateMessages(view), sess.lastTruncatedCount)
+	}
+	assertValidRequest(t, view, 0)
+	after, _ := json.Marshal(msgs)
+	if string(original) != string(after) {
+		t.Fatal("request truncation changed stored history")
+	}
+}
+
 // Compactor.Pre feeds the provider's real reported input size into the session.
 // It is the one authoritative number available — it describes the array the
 // provider actually received.

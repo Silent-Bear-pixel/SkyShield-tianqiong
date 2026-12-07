@@ -22,7 +22,10 @@ func TestFixedToolCommandsExposeOnlyConfirmedArguments(t *testing.T) {
 			t.Fatalf("katana args = %q, missing %q", katana.args, argument)
 		}
 	}
-	for _, forbidden := range []string{"-H", "-proxy", "-cookie", "-ns", "-do", "-cs", "-cos"} {
+	if !strings.Contains(strings.Join(katana.args, "\n"), "-H\nUser-Agent: Mozilla/5.0") {
+		t.Fatal("missing Katana browser UA")
+	}
+	for _, forbidden := range []string{"-proxy", "-cookie", "-ns", "-do", "-cs", "-cos"} {
 		if containsArgument(katana.args, forbidden) {
 			t.Fatalf("katana args must not expose %q: %q", forbidden, katana.args)
 		}
@@ -88,7 +91,7 @@ func TestTargetHTTPToolsPreserveAndValidateIndependentHeaders(t *testing.T) {
 	}
 	for name, build := range builds {
 		t.Run(name, func(t *testing.T) {
-			headers := []string{"Cookie: a=1; b=two", "Authorization: Bearer local-test", `X-Fields: a,b:c; "quoted"`, "X-Fields: second"}
+			headers := []string{"User-Agent: custom-fixture", "Cookie: a=1; b=two", "Authorization: Bearer local-test", `X-Fields: a,b:c; "quoted"`, "X-Fields: second"}
 			command, err := build(headers)
 			if err != nil {
 				t.Fatal(err)

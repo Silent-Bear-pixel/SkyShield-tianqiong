@@ -1,5 +1,21 @@
 # Docker 一键部署
 
+## v0.1.0 便携镜像部署（全新机器）
+
+只需 Linux amd64 上的 Docker Engine 28+，无需安装 Compose 插件、Python、OpenSSL 或宿主扫描工具。镜像内的部署器使用 `compose.release.yaml`；运行命令见 [README](../README.md#docker-一键部署)。需要可访问 Docker Hub 和 Sigstore 信任服务。受限网络可为 Docker daemon 配置镜像代理，并通过 `SKYSHIELD_HTTP_PROXY` / `SKYSHIELD_HTTPS_PROXY` 指定容器可达的应用代理地址；不要使用指向宿主回环的 127.0.0.1。代理凭据仅在部署时传入，不写入镜像。默认 HTTPS 8443，反连监听 8899；初始管理员 admin/admin，首次登录后修改。固件 Worker 约 6 GB，建议至少 8 GB 可用内存及足够镜像和业务数据空间。
+
+持久数据使用 Docker 命名卷；`tianqiong_secrets` 保存首次启动生成的数据库/JWT/AI 密钥，`tianqiong_firmware_data` 保存固件和产物，`lunafox_data` 保存字典及 AI 文件。备份必须包含数据库和这些卷。重启不重新生成密钥。API Key 仅通过运行时界面配置。
+
+`deploy.sh` 从 shell 环境读取 `PUBLIC_HOST`、`PUBLIC_PORT`、`OAST_PUBLIC_URL` 和 `SKYSHIELD_IMAGE_TAG`，不读取宿主 `.env`。默认标签为 v0.1.0。部署命令会拉取五个应用镜像，初始化时下载并校验八个扫描引擎的元数据，扫描时按需拉取引擎运行镜像。BloodHound 是可选外部服务，需要使用者配置自己的实例及凭据；不携带开发机的 BloodHound 数据。
+
+全新部署不挂载源码目录、不调用宿主 Python/OpenSSL，不使用 127.0.0.1:5001 开发镜像仓库。固件 Worker 仅挂载当前样本和当前任务输出的卷子路径，离线执行。
+
+已有安装请先备份数据库、固件、共享文件和 `.local/secrets`，再按原配置启动或规划手动迁移。便携入口检测到旧数据但缺少新密钥卷时会停止，防止生成不同密钥覆盖已有实例。原 `./update.sh` 面向源码目录部署，不能作为便携部署模式之间自动迁移工具。升级数据库只执行向前迁移，不执行 migrate down。
+
+## 既有源码部署入口
+
+以下内容适用于 `compose.tianqiong.yaml` 和 `./docker.sh`，不是上述便携发行入口。
+
 SkyShield 的 Docker 入口为项目根目录的 `./docker.sh`，它使用
 `compose.tianqiong.yaml` 从本仓库构建 Server、Frontend 和 Bootstrap。
 根目录的 `compose.yaml` 是上游 LunaFox 历史发布配置，不是此入口。
@@ -31,6 +47,12 @@ SkyShield 的 Docker 入口为项目根目录的 `./docker.sh`，它使用
 需要先通过 `./docker.sh` 或 `./docker.sh pull` 完成部署。重启会中断正在执行的任务。
 正式版本通过 `./update.sh --mode docker` 升级，[系统更新说明](16-系统更新.md)包含备份位置和恢复步骤。
 
+电脑重启后，Docker 会恢复此前运行的常驻容器。`./docker-start.sh` 遇到 `restarting` 时会等待
+Docker 自动恢复，并按依赖顺序等待健康检查；超过等待时间会提示具体服务和日志命令。
+Server 日常启动从本地读取已安装的引擎包，Sigstore 信任资料只在新安装或更新引擎的
+签名校验阶段加载。代理或外部签名服务暂时不可用时，安装操作会报错，已有系统仍可启动；
+签名校验要求保持不变。
+
 默认在 `0.0.0.0:8443` 监听，本机可访问 `https://127.0.0.1:8443`，
 其他设备可访问 `https://服务器IP:8443`；首次证书为自签名证书。
 需要调整地址时，可复制 `.env.example` 为 `.env`，将 `PUBLIC_HOST` 设置为
@@ -45,6 +67,35 @@ SkyShield 的 Docker 入口为项目根目录的 `./docker.sh`，它使用
 解密。本机 `.env`、运行数据、密钥与构建缓存不会进入 Docker 构建上下文
 或 Git 仓库。模型 API 密钥在登录后的模型配置中设置。
 
+从源码构建的 Server 镜像包含与本地部署相同的固定版本 fscan、Impacket、NetExec
+和 BloodHound MCP 适配器。Python 环境在镜像内构建，不复用宿主机虚拟环境。
+常驻容器设置 `unless-stopped` 重启策略，JSON 日志按每份 10 MB、最多 3 份轮转。
+
+### 本机数据挂载与迁移
+
+需要保留本机自定义数据目录时，可将 Compose 补充配置保存到
+`.local/compose.local.yaml`。`docker.sh` 的构建、启动、重启与系统更新都会加载它；
+该文件不进入源码或镜像。固件工作目录必须在 Server 容器内和 Docker 主机上使用
+相同绝对路径，并按 `deploy/compose.firmware.example.yaml` 提供 Docker socket。
+
+从本地单机迁移时，先备份数据库、AI/固件文件与 `.local/dev-runtime/secrets`，
+再停止原服务并导出最终数据库快照。Docker 的 `.local/secrets` 必须复用原密钥，
+否则原模型、代理和 MCP 凭据无法解密。数据库恢复后，还需迁移 Compose Agent
+绑定与凭据文件、字典文件路径以及引用本机工具路径的 MCP 命令；不要通过新建空库
+替代迁移。恢复成功前保留原数据库和已验证的前端构建，避免两套 Server 同时写同一业务库。
+
+本机源码修改过扫描引擎时，迁移不能直接换回上游运行镜像。本次本地部署使用
+`.local/local-engines/base-runtime-images.json` 保存已验证的上游运行镜像摘要，
+`scripts/build-local-docker-engines.py` 编译当前引擎源码，复用这些镜像中的工具依赖，
+并发布到仅监听 `127.0.0.1:5001` 的本地 `engine-registry` 服务。生成的包清单与
+构建记录保存在 `.local/local-engines`，镜像仓库数据保存在项目专用 Docker 卷。
+私有 Compose 配置仅为初始化服务启用已有的本地引擎开发模式；默认生产部署的签名
+策略保持原样。不要将该本地仓库发布到外网，也不要删除其数据卷。
+
+保留这份本地配置后，`./docker.sh` 会按源码指纹重新构建有变化的引擎；日常启动和
+重启只启动已有仓库与服务。手动检查或重建引擎可运行
+`python3 scripts/build-local-docker-engines.py`。本机当前架构之外的运行平台需要单独构建。
+
 `docker compose config` 可以验证配置，但不等同于完整容器部署验收；遇到
 预检或构建失败时，应先检查 `./docker.sh logs` 和 Docker 环境，不要删除
 其他项目的数据卷。
@@ -54,59 +105,16 @@ SkyShield 的 Docker 入口为项目根目录的 `./docker.sh`，它使用
 `sha-<提交号>` 标签。当前发布平台为 `linux/amd64`。扫描 Agent 和引擎
 继续使用上游镜像；它们不包含在 `solder110/skyshield-*` 镜像中。
 
-## 数据库认证故障恢复
-
-如果卸载旧容器、重新下载项目后出现 `password authentication failed for user
-"tianqiong" (SQLSTATE 28P01)`，首先检查旧的 `postgres_data` 数据卷是否仍在、
-原 `.local/secrets` 是否被删除或替换。PostgreSQL 只会在首次初始化空数据目录时
-采用 `POSTGRES_PASSWORD_FILE`；重新拉取镜像或修改密码文件不会更新已有数据库
-角色的密码，见 [PostgreSQL 官方镜像说明](https://hub.docker.com/_/postgres)。
-
-启动脚本发现数据库卷已存在、任一密钥文件缺失或为空时，会在生成新密钥及启动
-容器前停止。PostgreSQL 健康检查也会实际验证当前文件中的密码；`pg_isready`
-仅表示服务接受连接，不能验证密码是否匹配。
-
-优先从备份恢复原 `.local/secrets`，保留数据库和三个密钥的对应关系。如果旧密码
-已经无法找回，但当前 `.local/secrets/db_password` 存在，且 PostgreSQL 容器已在
-运行，可在项目根目录执行以下命令，将 `tianqiong` 角色的密码同步为容器挂载的
-当前密码。此操作会修改数据库登录密码，保留业务数据，不输出明文密码：
-
-```bash
-docker compose -f compose.tianqiong.yaml exec -T postgres sh -eu -c '
-  password="$(cat "$POSTGRES_PASSWORD_FILE")"
-  test -n "$password"
-  printf "%s\n%s\n" "$password" "$password" |
-    psql -X -w -h /var/run/postgresql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
-      -v ON_ERROR_STOP=1 -c "\password tianqiong"
-  PGPASSWORD="$password" PGCONNECT_TIMEOUT=2 \
-    psql -X -w -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
-      -v ON_ERROR_STOP=1 -tAc "SELECT 1"
-'
-./docker.sh pull
-```
-
-看到查询结果 `1` 表示密码同步及 TCP 认证成功。这条恢复命令使用
-官方镜像默认允许的容器内 Unix socket 本地连接；若自行修改过本地认证规则，需
-按现有数据库管理员的认证方式恢复。密码同步仅解决数据库登录；若原
-`ai_encryption_key` 也已丢失，已有加密模型凭据仍需恢复原密钥或重新配置。
-
-不要为修复认证错误直接执行 `docker compose down -v` 或删除数据库卷，
-这些操作会删除持久化数据。今后卸载容器或更新项目时，应保留并备份
-`.local/secrets` 和数据卷。
-
-如果明确要丢弃全部旧数据重新安装，先用
-`./uninstall.sh --mode docker --purge --dry-run` 预览，再执行
-`./uninstall.sh --mode docker --purge --yes`，最后运行 `./docker.sh pull`。
-该入口会一并删除数据库卷、原密钥、Agent 身份、证书和版本覆盖记录，
-参见[卸载与干净重装](17-卸载与干净重装.md)。
-
 ## 部署机网络继承
 
 `./update.sh --mode docker` 将安装的镜像摘要保存至 `.local/updater/compose.release.json`，
 日常部署继续使用已安装版本。
 
-验证范围：已完成脚本回归、生成配置和隔离容器的 DNS/hosts、TCP、动态 Engine 创建验证；
-官方 Agent 领取真实扫描任务、结果回传及完整一键部署仍待独立环境验证。
+验证范围：已完成脚本回归、配置生成和隔离容器的 DNS/hosts、TCP、动态 Engine 创建验证。
+本机还已完成原数据库 212 张表的迁移指纹核对、源码 Docker 部署，以及官方 Agent 对
+自有回环测试服务的单端口发现、HTTP 服务识别和结果回传；其他引擎的完整扫描流程
+仍需按各自场景验收。共享容器合规测试中的旧命令断言尚未适配默认浏览器 User-Agent，
+不能将已完成的本机验证视作该完整测试套件通过。
 升级时须同时更新部署脚本与配套 Server、Bootstrap 镜像。旧版 Bootstrap 镜像不包含新增
 网络适配器；使用旧镜像时，可设置 `SKYSHIELD_INHERIT_HOST_NETWORK=0` 沿用原部署行为。
 

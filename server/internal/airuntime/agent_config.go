@@ -5,8 +5,8 @@ import (
 	"github.com/Autumn-27/norma/tool"
 )
 
-// AgentConfig is resolved by the host for each new run. A zero budget follows
-// the task's own limit (or ARTEX's default where no task is present).
+// AgentConfig is resolved by the host for each new run. Zero adds no Agent
+// limit; any explicitly configured task limit remains independent.
 type AgentConfig struct {
 	Key                   string
 	Enabled               bool
@@ -28,13 +28,11 @@ func AssetSearchAllowed(ctx context.Context) bool {
 }
 
 func DefaultAgentConfig(key string) AgentConfig {
-	// ARTEX seeds mainagent, planner, and worker with an unlimited turn budget
-	// and a 1200-second run limit. Keep the host roles mapped to those defaults;
-	// a persisted AI agent setting still overrides this fallback.
+	// All roles run without implicit turn or wall-clock limits. An administrator
+	// may explicitly opt into a limit; zero never introduces a fallback timeout.
 	return AgentConfig{
 		Key:                   key,
 		Enabled:               true,
-		RunSeconds:            1200,
 		SearchAssetsEnabled:   true,
 		RegisterAssetsEnabled: true,
 	}

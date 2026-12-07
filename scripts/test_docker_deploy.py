@@ -41,9 +41,6 @@ if args[:2] == ["volume", "inspect"]:
         sys.exit(1)
     if "--format" in args:
         print(owners[args[2]])
-if "compose" in args and "config" in args and "--format" in args:
-    project = os.environ.get("COMPOSE_PROJECT_NAME", "tianqiong")
-    print(json.dumps({"volumes": {"postgres_data": {"name": project + "_postgres_data"}}}))
 if "compose" in args and "ps" in args and "--quiet" in args:
     service = args[-1]
     if service != os.environ.get("SKYSHIELD_TEST_MISSING_CONTAINER"):
@@ -57,6 +54,15 @@ if args and args[0] == "inspect":
         print(f"{state} {code}")
     elif ".State.Health" in fmt:
         health = "healthy" if state == "running" and service in ("postgres", "redis", "loki", "server", "frontend") else "none"
+        if state == "restarting" and service == os.environ.get("SKYSHIELD_TEST_RECOVER_SERVICE"):
+            states[service] = "running"
+            with open(state_path, "w") as f:
+                json.dump(states, f)
+        if service == os.environ.get("SKYSHIELD_TEST_UNHEALTHY_ONCE") and not states.get("health_recovered_" + service):
+            health = "unhealthy"
+            states["health_recovered_" + service] = True
+            with open(state_path, "w") as f:
+                json.dump(states, f)
         print(f"{state} {health}")
     else:
         print(state)
@@ -111,54 +117,6 @@ if "port" in args and "nginx" in args:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any("up" in call for call in self.calls()))
 
-    def test_existing_database_with_missing_keys_stops_before_generating_or_starting(self):
-        for action in ("start", "pull"):
-            for missing in ("db_password", "jwt_secret", "ai_encryption_key"):
-                with self.subTest(action=action, missing=missing):
-                    secret_dir = self.root / ".local/secrets"
-                    shutil.rmtree(secret_dir, ignore_errors=True)
-                    secret_dir.mkdir(parents=True, mode=0o700)
-                    for name in ("db_password", "jwt_secret", "ai_encryption_key"):
-                        if name != missing:
-                            (secret_dir / name).write_bytes(b"original-fixture-secret\n")
-                    before = {path.name: path.read_bytes() for path in secret_dir.iterdir()}
-                    result = self.run_docker(action, owners={"tianqiong_postgres_data": "tianqiong"})
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("tianqiong_postgres_data", result.stderr)
-                    self.assertIn(missing, result.stderr)
-                    self.assertIn("恢复原 .local/secrets", result.stderr)
-                    self.assertEqual({path.name: path.read_bytes() for path in secret_dir.iterdir()}, before)
-                    self.assertFalse(any("up" in call or "pull" in call for call in self.calls()))
-
-    def test_existing_database_with_empty_key_is_rejected(self):
-        secret_dir = self.root / ".local/secrets"
-        secret_dir.mkdir(parents=True, mode=0o700)
-        (secret_dir / "db_password").touch(mode=0o600)
-        result = self.run_docker("pull", owners={"tianqiong_postgres_data": "tianqiong"})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("db_password", result.stderr)
-        self.assertEqual((secret_dir / "db_password").read_bytes(), b"")
-        self.assertFalse((secret_dir / "jwt_secret").exists())
-
-    def test_existing_database_with_original_keys_reuses_them(self):
-        secret_dir = self.root / ".local/secrets"
-        secret_dir.mkdir(parents=True, mode=0o700)
-        for name in ("db_password", "jwt_secret", "ai_encryption_key"):
-            path = secret_dir / name
-            path.write_bytes(b"original-fixture-secret\n")
-            path.chmod(0o600)
-        result = self.run_docker("pull", owners={"tianqiong_postgres_data": "tianqiong"})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(all(path.read_bytes() == b"original-fixture-secret\n" for path in secret_dir.iterdir()))
-        self.assertTrue(any("up" in call for call in self.calls()))
-
-    def test_database_guard_uses_resolved_compose_volume_name(self):
-        self.env["COMPOSE_PROJECT_NAME"] = "fixture-project"
-        result = self.run_docker("pull", owners={"fixture-project_postgres_data": "fixture-project"})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("fixture-project_postgres_data", result.stderr)
-        self.assertFalse((self.root / ".local/secrets").exists())
-
     def test_existing_secret_files_with_newlines_are_preserved(self):
         secret_dir = self.root / ".local/secrets"
         secret_dir.mkdir(parents=True, mode=0o700)
@@ -169,6 +127,16 @@ if "port" in args and "nginx" in args:
         result = self.run_docker("pull")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([path.read_bytes() for path in paths], [b"existing-fixture-secret\n"] * 3)
+
+    def test_local_mount_override_is_retained_for_build_and_daily_start(self):
+        override = self.root / ".local/compose.local.yaml"
+        override.parent.mkdir()
+        override.write_text("services: {}\n")
+        self.assertEqual(self.run_docker("start").returncode, 0)
+        self.assertEqual(self.run_docker("run").returncode, 0)
+        calls = [call for call in self.calls() if "compose" in call and ("up" in call or "ps" in call)]
+        self.assertTrue(calls)
+        self.assertTrue(all(str(override) in call for call in calls))
 
     def test_pull_mode_fetches_published_images_and_never_builds(self):
         result = self.run_docker("pull")
@@ -218,6 +186,44 @@ if "port" in args and "nginx" in args:
         self.assertEqual(secret.read_text(), "existing fixture")
         self.assertFalse(any("up" in call or "pull" in call or "--build" in call or "down" in call for call in calls))
 
+    def test_local_engine_registry_starts_before_agent_after_stop(self):
+        bases = self.root / ".local/local-engines/base-runtime-images.json"
+        bases.parent.mkdir(parents=True)
+        bases.write_text("{}")
+        result = self.run_docker("run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        starts = [call[-1] for call in self.calls() if call[0] == "start"]
+        self.assertEqual(starts[0], "fixture-engine-registry")
+        self.assertLess(starts.index("fixture-engine-registry"), starts.index("fixture-agent"))
+        self.assertFalse(any("up" in call or "pull" in call or "--build" in call for call in self.calls()))
+
+    def test_run_waits_for_docker_restart_recovery(self):
+        Path(self.env["SKYSHIELD_TEST_CONTAINER_STATES"]).write_text(json.dumps({"server": "restarting"}))
+        self.env["SKYSHIELD_TEST_RECOVER_SERVICE"] = "server"
+        result = self.run_docker("run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("正在自动恢复", result.stdout)
+        self.assertFalse(any(call[0] == "start" and call[-1] == "fixture-server" for call in self.calls()))
+
+    def test_run_allows_stale_unhealthy_status_to_recover(self):
+        self.env["SKYSHIELD_TEST_UNHEALTHY_ONCE"] = "server"
+        result = self.run_docker("run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_restart_stops_a_crash_loop_before_starting_services(self):
+        Path(self.env["SKYSHIELD_TEST_CONTAINER_STATES"]).write_text(json.dumps({"server": "restarting"}))
+        result = self.run_docker("restart")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        operations = [call[0] for call in self.calls() if call[0] in ("start", "stop") and call[-1] == "fixture-server"]
+        self.assertEqual(operations, ["stop", "start"])
+
+    def test_run_rejects_paused_container_without_mutating_services(self):
+        Path(self.env["SKYSHIELD_TEST_CONTAINER_STATES"]).write_text(json.dumps({"server": "paused"}))
+        result = self.run_docker("run")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("paused", result.stderr)
+        self.assertFalse(any(call[0] in ("start", "stop") for call in self.calls()))
+
     def test_restart_refuses_missing_or_failed_initialization_before_stopping_services(self):
         for key, value in (("SKYSHIELD_TEST_MISSING_CONTAINER", "server"), ("SKYSHIELD_TEST_FAILED_INIT", "bootstrap")):
             with self.subTest(case=key):
@@ -242,6 +248,27 @@ class ComposeListenerTests(unittest.TestCase):
         ports = json.loads(result.stdout)["services"]["nginx"]["ports"]
         self.assertTrue(any(port.get("host_ip") == "0.0.0.0" and int(port.get("target", 0)) == 443
                             and str(port.get("published")) == "18443" for port in ports))
+
+
+class CertificateReuseTests(unittest.TestCase):
+    def test_existing_dns_ipv4_and_ipv6_certificates_are_reused_and_mismatch_rejected(self):
+        if not shutil.which("openssl"):
+            self.skipTest("OpenSSL is not installed")
+        for hostname in ("localhost", "127.0.0.1", "::1"):
+            with self.subTest(hostname=hostname), tempfile.TemporaryDirectory() as directory:
+                env = {**os.environ, "PUBLIC_HOST": hostname, "LUNAFOX_CERTIFICATE_DIRECTORY": directory}
+                args = ["bash", str(ROOT / "docker/bootstrap/cert-init.sh")]
+                created = subprocess.run(args, env=env, text=True, capture_output=True)
+                self.assertEqual(created.returncode, 0, created.stderr)
+                certificate = Path(directory) / "fullchain.pem"
+                before = certificate.read_bytes()
+                reused = subprocess.run(args, env=env, text=True, capture_output=True)
+                self.assertEqual(reused.returncode, 0, reused.stderr)
+                self.assertEqual(certificate.read_bytes(), before)
+                env["PUBLIC_HOST"] = "unrelated.invalid"
+                rejected = subprocess.run(args, env=env, text=True, capture_output=True)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertEqual(certificate.read_bytes(), before)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 import { api as client, apiClient, ensurePrimaryTokenFresh } from "@/lib/api-client"
-import type { Activity, ChatAttachment, Conversation, InterceptPending, InterceptExecution, InterceptExecutionContext, InterceptDetail, InterceptApprovalRow, InterceptApprovalFilter } from "@/types/artex-ai.types"
+import type { ChatAttachment, Conversation, InterceptPending, InterceptExecution, InterceptExecutionContext, InterceptDetail, InterceptApprovalRow, InterceptApprovalFilter } from "@/types/artex-ai.types"
 import type { ChatMention } from "@/lib/artex/chat-mentions"
 import type { ConversationFeedPage } from "@/lib/artex/conversation-feed"
 
@@ -24,8 +24,8 @@ export const chatAPI={
  renameConversation:async(id:string,title:string)=>{await client.patch(`/aiConversations/${enc(id)}`,{title})},
  pinConversation:async(id:string,pinned:boolean)=>{await client.patch(`/aiConversations/${enc(id)}`,{pinned})},
  updateConversationProfile:async(id:string,llm_profile_id:string|null)=>(await client.put(`/aiConversations/${enc(id)}/model`,{llmProfileId:llm_profile_id})).data,
- deleteConversation:async(id:string)=>(await client.delete<ConversationDeletion>(`/aiConversations/${enc(id)}`)).data,
- deleteConversations:async(ids:string[])=>(await client.post<ConversationDeletion>("/aiConversationDeletions",{ids})).data,
+ deleteConversation:async(id:string,deleteVulnerabilities=false)=>(await client.delete<ConversationDeletion>(`/aiConversations/${enc(id)}`,{params:{deleteVulnerabilities}})).data,
+ deleteConversations:async(ids:string[],deleteVulnerabilities=false)=>(await client.post<ConversationDeletion>("/aiConversationDeletions",{ids,deleteVulnerabilities})).data,
  conversationMessages:async(id:string,since=0)=>(await client.get<ConversationFeedPage>(`/aiConversations/${enc(id)}/messages`,{params:{since}})).data,
  conversationHistory:async(id:string,before=0,limit=200)=>(await client.get<ConversationFeedPage & {hasMore:boolean}>(`/aiConversations/${enc(id)}/messages`,{params:{before,limit}})).data,
  conversationMsgDetail:async(id:string,seq:number)=>(await client.get<{detail:string}>(`/aiConversations/${enc(id)}/messages/${seq}`)).data.detail,

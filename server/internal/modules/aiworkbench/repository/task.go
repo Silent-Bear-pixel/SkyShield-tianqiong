@@ -22,7 +22,7 @@ type TaskStore struct{ db *gorm.DB }
 
 func NewTaskStore(db *gorm.DB) *TaskStore { return &TaskStore{db: db} }
 
-const taskColumns = `t.id,t.tenant_id::text,t.owner_user_id,t.name,t.description,t.goal,t.remark,t.category_id,COALESCE((SELECT c.name FROM ai_task_category c WHERE c.id=t.category_id AND c.tenant_id=t.tenant_id AND c.owner_user_id=t.owner_user_id),'') AS category_name,t.pinned_at,t.exploration_id,t.target_id,t.status,t.queued,t.worker_count,t.max_turns,t.timeout_seconds,
+const taskColumns = `t.id,t.workbench_kind,t.tenant_id::text,t.owner_user_id,t.name,t.description,t.goal,t.remark,t.category_id,COALESCE((SELECT c.name FROM ai_task_category c WHERE c.id=t.category_id AND c.tenant_id=t.tenant_id AND c.owner_user_id=t.owner_user_id),'') AS category_name,t.pinned_at,t.exploration_id,t.target_id,t.status,t.queued,t.worker_count,t.max_turns,t.timeout_seconds,
 	t.active_run::text,t.lease_owner::text,t.lease_epoch,t.lease_until,t.first_run_at,t.deadline_at,t.error_message,t.created_at,t.updated_at,t.completed_at,
 	t.active_llm_profile_id::text AS active_llm_profile_id,t.llm_chain_revision,t.plan_heartbeat_seconds,t.bootstrap_complete,t.coverage_enabled`
 const taskOwnerJoin = ` FROM ai_task t JOIN tenant_membership m ON m.tenant_id=t.tenant_id AND m.user_id=t.owner_user_id
@@ -255,7 +255,7 @@ func (s *TaskStore) ControlTask(ctx context.Context, user int, id int64, action 
 			return assetapp.ErrAssetWriteForbidden
 		}
 		if action == "start" || action == "resume" {
-			if task.Queued || (action == "start" && task.Status != "created") || (action == "resume" && task.Status != "paused") {
+			if task.Queued || (action == "start" && task.Status != "created") || (action == "resume" && task.Status != "paused" && task.Status != "failed") {
 				return aiapp.ErrTaskControlConflict
 			}
 			var valid bool
@@ -398,8 +398,12 @@ func (s *TaskStore) ClaimTask(ctx context.Context, instance string) (*aiapp.Task
 
 func (s *TaskStore) StampTaskStart(ctx context.Context, task *aiapp.Task) (*aiapp.Task, error) {
 	var result aiapp.Task
-	q := s.db.WithContext(ctx).Raw(`UPDATE ai_task t SET first_run_at=COALESCE(first_run_at,clock_timestamp()),
-		deadline_at=CASE WHEN first_run_at IS NOT NULL THEN deadline_at WHEN timeout_seconds>0 THEN clock_timestamp()+timeout_seconds*INTERVAL '1 second' ELSE NULL END,updated_at=CURRENT_TIMESTAMP
+	q := s.db.WithContext(ctx).Raw(`WITH start_time AS (SELECT clock_timestamp() AS stamp)
+		UPDATE ai_task t SET first_run_at=COALESCE(first_run_at,start_time.stamp),
+		deadline_at=CASE
+		 WHEN first_run_at IS NULL THEN CASE WHEN timeout_seconds>0 THEN start_time.stamp+timeout_seconds*INTERVAL '1 second' ELSE NULL END
+		 WHEN budget_paused_at IS NOT NULL AND deadline_at IS NOT NULL THEN start_time.stamp+GREATEST(deadline_at-budget_paused_at,INTERVAL '0 seconds')
+		 ELSE deadline_at END,budget_paused_at=NULL,updated_at=CURRENT_TIMESTAMP FROM start_time
 		WHERE id=? AND active_run=? AND lease_owner=? AND status='running' AND lease_until>clock_timestamp() RETURNING `+taskColumns, task.ID, task.ActiveRun, task.LeaseOwner).Scan(&result)
 	if q.Error != nil {
 		return nil, q.Error
@@ -450,6 +454,21 @@ func (s *TaskStore) ReadTaskGraph(ctx context.Context, user int, id int64) (*aia
 		return nil, err
 	}
 	graph := &aiapp.TaskGraph{Nodes: []aiapp.TaskGraphNode{}, Edges: []aiapp.TaskGraphEdge{}, Assets: []aiapp.TaskGraphAsset{}}
+	// Main-chat turns have their own lease and do not change task.status. Read
+	// both lifecycles; an absent lease alone is never evidence of success.
+	if err := s.db.WithContext(ctx).Raw(`SELECT CASE
+ WHEN t.queued OR (t.status='running' AND t.lease_until>clock_timestamp()) OR EXISTS(SELECT 1 FROM ai_task_main_chat_run c WHERE c.task_id=t.id AND c.lease_until>clock_timestamp()) THEN 'running'
+ WHEN t.status='paused' THEN 'paused'
+ WHEN t.completed_at IS NOT NULL AND (a.created_at IS NULL OR t.completed_at>=a.created_at) THEN t.status
+ WHEN a.kind='assistant_message' THEN CASE WHEN a.is_error THEN 'failed' ELSE 'ended' END
+ WHEN a.id IS NOT NULL OR t.status='running' THEN 'interrupted'
+ ELSE CASE WHEN t.status IN ('done','failed','timeout','stopped') THEN t.status ELSE 'pending' END END AS state,
+ GREATEST(t.updated_at,COALESCE(a.created_at,t.updated_at)) AS updated_at
+ FROM ai_task t LEFT JOIN LATERAL(SELECT id,kind,is_error,created_at FROM tianqiong_ai.activity WHERE exploration_id=t.exploration_id AND worker='mainagent' AND kind IN ('human_message','assistant_message') ORDER BY id DESC LIMIT 1) a ON true
+ WHERE t.id=? AND t.tenant_id=? AND t.owner_user_id=? AND t.deleted_at IS NULL`, task.ID, task.TenantID, user).Scan(&graph.Execution).Error; err != nil {
+		return nil, err
+	}
+
 	if err := s.db.WithContext(ctx).Raw(`WITH scopes AS (
 		SELECT ?::bigint AS exploration_id,0::bigint AS source_task_id,FALSE AS inherited
 		UNION ALL SELECT source.exploration_id,source.id,TRUE FROM ai_task_relation r JOIN ai_task source ON source.id=r.source_task_id AND source.tenant_id=r.tenant_id WHERE r.task_id=? AND r.tenant_id=? AND source.owner_user_id=? AND source.deleted_at IS NULL AND (source.original_target_id IS NULL OR EXISTS(SELECT 1 FROM target WHERE id=source.target_id AND deleted_at IS NULL))
@@ -473,6 +492,9 @@ func (s *TaskStore) ReadTaskGraph(ctx context.Context, user int, id int64) (*aia
 			WHERE anchor.node_id=ANY(?::bigint[]) AND asset.tenant_id=? ORDER BY anchor.node_id,asset.id`, pq.Int64Array(ids), task.TenantID).Scan(&graph.Assets).Error; err != nil {
 			return nil, err
 		}
+	}
+	if err := s.restoreCodeAuditLineage(ctx, task, graph); err != nil {
+		return nil, err
 	}
 	return graph, nil
 }

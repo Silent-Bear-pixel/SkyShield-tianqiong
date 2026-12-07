@@ -8,13 +8,16 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 )
 
 type proxyState struct {
 	override bool
 	enabled  bool
-	proxyURL *url.URL
+	entries  []*proxyEntry
 }
 
 // ProxyController supplies one dynamic proxy policy to every Server HTTP
@@ -22,6 +25,8 @@ type proxyState struct {
 // subsequent requests without restarting the process.
 type ProxyController struct {
 	state atomic.Pointer[proxyState]
+	mu    sync.Mutex
+	relay *LocalRelay
 }
 
 func NewProxyController() *ProxyController {
@@ -36,16 +41,50 @@ func (controller *ProxyController) Set(enabled bool, rawProxyURL string) error {
 	if controller == nil {
 		return fmt.Errorf("HTTP proxy controller is required")
 	}
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
 	state := &proxyState{override: true, enabled: enabled}
-	if strings.TrimSpace(rawProxyURL) != "" {
-		parsed, err := ParseProxyURL(rawProxyURL)
+	previous := map[string]*proxyEntry{}
+	if old := controller.state.Load(); old != nil {
+		for _, entry := range old.entries {
+			previous[entry.url.String()] = entry
+		}
+	}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(rawProxyURL, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parsed, err := ParseProxyURL(line)
 		if err != nil {
 			return err
 		}
-		state.proxyURL = parsed
+		if controller.relay != nil {
+			local, _ := url.Parse(controller.relay.URL())
+			if parsed.Host == local.Host {
+				return fmt.Errorf("a proxy cannot point to its own relay")
+			}
+		}
+		key := parsed.String()
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		entry := previous[key]
+		if entry == nil {
+			entry = &proxyEntry{url: parsed}
+		}
+		state.entries = append(state.entries, entry)
 	}
-	if enabled && state.proxyURL == nil {
+	if enabled && len(state.entries) == 0 {
 		return fmt.Errorf("an HTTP proxy URL is required when the proxy is enabled")
+	}
+	if enabled && controller.relay == nil {
+		var err error
+		controller.relay, err = controller.newPoolRelay()
+		if err != nil {
+			return fmt.Errorf("start HTTP proxy pool relay: %w", err)
+		}
 	}
 	controller.state.Store(state)
 	return nil
@@ -76,7 +115,12 @@ func (controller *ProxyController) Proxy(request *http.Request) (*url.URL, error
 	if !state.enabled {
 		return nil, nil
 	}
-	return state.proxyURL, nil
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	if controller.relay == nil {
+		return nil, fmt.Errorf("HTTP proxy pool is unavailable")
+	}
+	return url.Parse(controller.relay.URL())
 }
 
 // WithFallback keeps an explicit provider proxy until system settings supply an
@@ -128,10 +172,15 @@ func (controller *ProxyController) ChildEnvironment() (override bool, values map
 	if state == nil || !state.override {
 		return false, nil
 	}
-	if !state.enabled || state.proxyURL == nil {
+	if !state.enabled || len(state.entries) == 0 {
 		return true, nil
 	}
-	proxyURL := state.proxyURL.String()
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	if controller.relay == nil {
+		return true, nil
+	}
+	proxyURL := controller.relay.URL()
 	return true, map[string]string{
 		"HTTP_PROXY":  proxyURL,
 		"HTTPS_PROXY": proxyURL,
@@ -146,12 +195,19 @@ var DefaultProxyController = NewProxyController()
 // are built. net/http clients with a nil Transport and libraries that defer to
 // http.DefaultTransport will then observe the same live setting.
 func InstallDefaultProxy() error {
-	transport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok || transport == nil {
-		return fmt.Errorf("default HTTP transport must be *http.Transport")
-	}
+	transport := httpclient.CloneDefaultTransport()
 	transport.Proxy = DefaultProxyController.Proxy
+	http.DefaultTransport = httpclient.WithBrowserHeaders(transport)
 	return nil
+}
+
+func (controller *ProxyController) Close() {
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	if controller.relay != nil {
+		controller.relay.Close()
+		controller.relay = nil
+	}
 }
 
 // ParseProxyURL accepts HTTP and HTTPS forward proxies, optionally with

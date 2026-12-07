@@ -122,7 +122,12 @@ func (r *TaskRunner) ChatIndependent(ctx context.Context, task TaskExecution, pr
 		!filepath.IsAbs(r.root) || message == "" || len(message) > 384*1024 {
 		return "", ErrTaskChatInvalid
 	}
-	budgetCtx, budgetErr := withModelRunBudget(ctx, task.UserID, r.modelBudget)
+	defer r.trackTaskStorage(task.ID)()
+	budgetResolver := r.modelBudget
+	if task.WorkbenchKind == FirmwareAgentKey {
+		budgetResolver = nil
+	}
+	budgetCtx, budgetErr := withModelRunBudget(ctx, task.UserID, budgetResolver)
 	if budgetErr != nil {
 		return "", budgetErr
 	}
@@ -196,6 +201,10 @@ func (r *TaskRunner) ChatIndependent(ctx context.Context, task TaskExecution, pr
 }
 
 func (r *TaskRunner) chatSession(ctx context.Context, task TaskExecution, session *taskChatSession, message string) (string, error) {
+	workbench, policyErr := r.workbenchPolicy(ctx, task)
+	if policyErr != nil {
+		return "", policyErr
+	}
 	if !session.chatMu.TryLock() {
 		return "", ErrTaskChatBusy
 	}
@@ -249,31 +258,50 @@ func (r *TaskRunner) chatSession(ctx context.Context, task TaskExecution, sessio
 	}
 	emit(artexdb.Activity{Worker: "mainagent", Kind: "human_message", Summary: display, Detail: taskChatDetail(ctx)})
 
+	role := "mainagent"
+	if task.WorkbenchKind == CodeAuditAgentKey || task.WorkbenchKind == IntranetAgentKey || task.WorkbenchKind == FirmwareAgentKey {
+		role = task.WorkbenchKind
+	}
 	config := DefaultAgentConfig("assistant")
-	if r.settings != nil {
+	definition, _ := BuiltinChatAgent(role)
+	if role == CodeAuditAgentKey || role == IntranetAgentKey || role == FirmwareAgentKey {
+		config.Enabled, config.MaxTurns, config.RunSeconds = definition.Enabled, definition.MaxTurns, definition.RunSeconds
+	}
+	if r.settings != nil && role != CodeAuditAgentKey && role != IntranetAgentKey && role != FirmwareAgentKey {
 		var err error
 		config, err = r.settings(ctx, task.UserID, "assistant")
 		if err != nil {
 			return "", err
 		}
 	}
-	var definition ChatAgentDefinition
 	if r.agents != nil {
 		var err error
-		definition, err = r.agents(ctx, task.UserID, "mainagent")
+		definition, err = r.agents(ctx, task.UserID, role)
 		if err != nil {
 			return "", err
 		}
 		config.Enabled = definition.Enabled
-		if definition.RuntimeConfigured {
+		if definition.RuntimeConfigured || role == CodeAuditAgentKey || role == IntranetAgentKey || role == FirmwareAgentKey {
 			config.MaxTurns, config.RunSeconds = definition.MaxTurns, definition.RunSeconds
 		}
 	}
 	if !config.Enabled {
 		return "", ErrTaskChatDisabled
 	}
+	// Firmware audits run until completion or explicit cancellation. Imported
+	// Agent settings must not reintroduce a turn or wall-clock task budget.
+	if role == FirmwareAgentKey {
+		config.MaxTurns, config.RunSeconds = 0, 0
+	}
+	var controller WorkbenchChatController
+	if candidate, ok := workbench.(WorkbenchChatController); ok {
+		if err := candidate.BeginChat(ctx); err != nil {
+			return "", err
+		}
+		controller = candidate
+	}
 	var skills []skill.Skill
-	if r.skills != nil {
+	if r.skills != nil && workbench == nil {
 		var err error
 		skills, err = r.skills(ctx, task.UserID, "mainagent")
 		if err != nil {
@@ -300,11 +328,11 @@ func (r *TaskRunner) chatSession(ctx context.Context, task TaskExecution, sessio
 	chatCtx := context.Context(runCtx)
 	cancelTimeout := func() {}
 	if remaining > 0 {
-		chatCtx, cancelTimeout = context.WithTimeout(runCtx, remaining)
+		chatCtx, cancelTimeout = withAgentRunDeadline(runCtx, time.Now().Add(remaining))
 	}
 	defer cancelTimeout()
 	var capture *TrafficAccess
-	if r.trafficResolver != nil {
+	if r.trafficResolver != nil && workbench == nil {
 		var err error
 		capture, err = r.trafficResolver(chatCtx, session.task)
 		if err != nil {
@@ -324,7 +352,7 @@ func (r *TaskRunner) chatSession(ctx context.Context, task TaskExecution, sessio
 	var local *NativeLocalTools
 	workRoot := filepath.Join(session.userRoot, "work")
 	chatCtx = withWorkspace(chatCtx, workRoot, filepath.Join(workRoot, "tasks", fmt.Sprint(session.task.ID)))
-	if r.localTools {
+	if r.localTools && workbench == nil {
 		var err error
 		local, err = NewNativeLocalTools(chatCtx, filepath.Join(session.userRoot, "work"))
 		if err != nil {
@@ -347,7 +375,7 @@ func (r *TaskRunner) chatSession(ctx context.Context, task TaskExecution, sessio
 	chatCtx = withTaskTarget(chatCtx, session.task.TargetID)
 	chatCtx = agent.WithTaskClock(chatCtx, agent.TaskClock{DeadlineUnix: taskDeadlineUnix(session.task.Deadline)})
 	chatCtx = agent.WithHostPolicy(chatCtx, agent.HostPolicy{
-		ExternalBackgroundTasks: r.localTools,
+		ExternalBackgroundTasks: r.localTools && workbench == nil,
 		AllowWebFetch:           false,
 		CheckAssetIDs: func(ctx context.Context, ids []int64) error {
 			if r.assetIDsGate == nil {
@@ -356,11 +384,11 @@ func (r *TaskRunner) chatSession(ctx context.Context, task TaskExecution, sessio
 			return r.assetIDsGate(ctx, session.task, ids)
 		},
 		IntelligenceEnabled: func(ctx context.Context) bool {
-			return r.intelligenceEnabled != nil && r.intelligenceEnabled(ctx, task.UserID)
+			return workbench == nil && r.intelligenceEnabled != nil && r.intelligenceEnabled(ctx, task.UserID)
 		},
 		IntelligenceRecord: r.intelligenceRecord,
 		FindingTrafficEnabled: func(ctx context.Context) bool {
-			return r.findingTrafficEnabled != nil && r.findingTrafficEnabled(ctx, task.UserID)
+			return workbench == nil && r.findingTrafficEnabled != nil && r.findingTrafficEnabled(ctx, task.UserID)
 		},
 		FindingTrafficRecord: r.findingTrafficRecord,
 		DecorateTool: func(ctx context.Context, key string, item tool.CoreTool) tool.CoreTool {
@@ -382,6 +410,9 @@ func (r *TaskRunner) chatSession(ctx context.Context, task TaskExecution, sessio
 			return definition.PromptTemplate, key == "mainagent" && definition.PromptTemplate != ""
 		},
 		TransformTools: func(ctx context.Context, key string, base []tool.CoreTool) []tool.CoreTool {
+			if workbench != nil {
+				return workbench.TransformTools(ctx, key, base)
+			}
 			if key != "mainagent" {
 				return nil
 			}
@@ -415,13 +446,16 @@ func (r *TaskRunner) chatSession(ctx context.Context, task TaskExecution, sessio
 			return allowed
 		},
 		AdditionalSystemPrompt: func(key string) string {
+			if workbench != nil {
+				return workbench.SystemPrompt()
+			}
 			if key == "mainagent" {
 				return config.AdditionalPrompt
 			}
 			return ""
 		},
 		AugmentTools: func(ctx context.Context, key string) ([]tool.CoreTool, agent.DeferredInfo, func()) {
-			if r.mcp == nil || key != "mainagent" {
+			if r.mcp == nil || key != "mainagent" || workbench != nil {
 				return nil, agent.DeferredInfo{}, nil
 			}
 			return r.mcp(ctx, task.UserID, "mainagent")
@@ -430,32 +464,41 @@ func (r *TaskRunner) chatSession(ctx context.Context, task TaskExecution, sessio
 
 	provider, model := session.provider, session.model
 	if r.providers != nil {
-		_, resolvedModel, ok, err := r.providers(chatCtx, task.UserID, "mainagent")
+		_, resolvedModel, ok, err := r.providers(chatCtx, task.UserID, role)
 		if err != nil {
 			return "", err
 		}
 		if !ok {
 			return "", errors.New("AI MainAgent model is not configured")
 		}
-		provider, model = roleProvider{ctx: chatCtx, resolve: r.providers, user: task.UserID, role: "mainagent"}, resolvedModel
+		provider, model = roleProvider{ctx: chatCtx, resolve: r.providers, user: task.UserID, role: role}, resolvedModel
 	}
 	if provider == nil {
 		return "", errors.New("AI MainAgent model is not configured")
 	}
-	main := agent.NewMainAgent(provider, model, filepath.Join(session.userRoot, "work"), session.transcript, ModelOptions(provider).ContextWindow, config.MaxTurns)
-	main.SetNonStreaming(func() bool { return ModelOptions(provider).NonStreaming })
-	main.SetMaxTokens(func() int { return ModelOptions(provider).MaxTokens })
-	main.SetNoaEnabled(func() bool { return ModelOptions(provider).NoaCompaction })
-	main.SetSteerWork(func(intentID int64, message string) error {
-		session.worksMu.Lock()
-		defer session.worksMu.Unlock()
-		work := session.works[intentID]
-		if work == nil {
-			return errors.New("work is not running")
-		}
-		work.steer = append(work.steer, message)
-		return nil
-	})
+	counted := &workbenchChatProvider{Provider: provider}
+	if controller != nil {
+		counted.turns, _ = workbench.(WorkbenchChatTurnPolicy)
+		provider = counted
+	}
+	makeMain := func(maxTurns int) *agent.MainAgent {
+		main := agent.NewMainAgent(provider, model, filepath.Join(session.userRoot, "work"), session.transcript, ModelOptions(provider).ContextWindow, maxTurns)
+		main.SetManagedCompletion(controller != nil)
+		main.SetNonStreaming(func() bool { return ModelOptions(provider).NonStreaming })
+		main.SetMaxTokens(func() int { return ModelOptions(provider).MaxTokens })
+		main.SetNoaEnabled(func() bool { return ModelOptions(provider).NoaCompaction })
+		main.SetSteerWork(func(intentID int64, message string) error {
+			session.worksMu.Lock()
+			defer session.worksMu.Unlock()
+			work := session.works[intentID]
+			if work == nil {
+				return errors.New("work is not running")
+			}
+			work.steer = append(work.steer, message)
+			return nil
+		})
+		return main
+	}
 	wake := func(event agent.TriggerEvent) {
 		if session.task.ExecutionMode == "main_chat" {
 			return
@@ -473,22 +516,25 @@ func (r *TaskRunner) chatSession(ctx context.Context, task TaskExecution, sessio
 		`SELECT EXISTS(SELECT 1 FROM activity WHERE exploration_id=$1 AND worker='mainagent' AND COALESCE(main_seg,0)=$2 AND kind IN ('assistant_message','thinking','text','tool_use','tool_result','result')) OR (SELECT COUNT(*) FROM activity WHERE exploration_id=$1 AND worker='mainagent' AND COALESCE(main_seg,0)=$2 AND kind='human_message')>1`, task.ExplorationID, segment); err != nil {
 		return "", err
 	}
-	reply, err := main.Chat(chatCtx, session.task.ID, segment, nil, session.graph, session.task.Goal, message,
-		emit,
-		func() { wake(agent.TriggerEvent{Kind: "human_update", Detail: "操作员更新了任务图"}) },
-		func() { wake(agent.TriggerEvent{Kind: "human_goal", Detail: "操作员更新了任务目标"}) },
-		func(values []string) {
-			wake(agent.TriggerEvent{Kind: "human_goal", Detail: strings.Join(values, "\n")})
-		},
-		func(values []string) {
-			wake(agent.TriggerEvent{Kind: "human_hint", Detail: strings.Join(values, "\n")})
-		})
+	reply, err := runWorkbenchChat(chatCtx, controller, message, config.MaxTurns, func() int { return int(counted.calls.Load()) }, func(next string, maxTurns int) (string, error) {
+		return makeMain(maxTurns).Chat(chatCtx, session.task.ID, segment, nil, session.graph, session.task.Goal, next,
+			emit,
+			func() { wake(agent.TriggerEvent{Kind: "human_update", Detail: "操作员更新了任务图"}) },
+			func() { wake(agent.TriggerEvent{Kind: "human_goal", Detail: "操作员更新了任务目标"}) },
+			func(values []string) {
+				wake(agent.TriggerEvent{Kind: "human_goal", Detail: strings.Join(values, "\n")})
+			},
+			func(values []string) {
+				wake(agent.TriggerEvent{Kind: "human_hint", Detail: strings.Join(values, "\n")})
+			})
+	}, func(summary string) { emit(artexdb.Activity{Worker: "mainagent", Kind: "progress", Summary: summary}) })
 	if err != nil {
 		if session.ctx.Err() != nil {
 			return "", ErrTaskChatUnavailable
 		}
 		return "", err
 	}
+	reply = tool.NewOutputStore(filepath.Join(workRoot, "tasks", fmt.Sprint(session.task.ID), "cmd-output")).AnnotateAnswer(reply)
 	emit(artexdb.Activity{Worker: "mainagent", Kind: "assistant_message", Summary: reply})
 	return reply, nil
 }

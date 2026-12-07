@@ -108,6 +108,9 @@ func NativeToolSeeds(extra []tool.CoreTool) []ToolRecord {
 		if item.Name() == "run_info_gather" || item.Name() == "prepare_info_gather" || item.Name() == "run_info_gather_phase" || item.Name() == "finish_info_gather" {
 			agents = []string{"info_gatherer"}
 		}
+		if item.Name() == "list_agent_wordlists" || item.Name() == "prepare_agent_wordlist" {
+			agents = []string{"info_gatherer", "mainagent", "auto", "pentest", "planner", "worker", "retester"}
+		}
 		seeds = append(seeds, ToolRecord{Key: item.Name(), System: true, Description: item.Description(), Schema: schema, Agents: agents, Enabled: true, Kind: "builtin", Exec: json.RawMessage("{}")})
 	}
 	return seeds

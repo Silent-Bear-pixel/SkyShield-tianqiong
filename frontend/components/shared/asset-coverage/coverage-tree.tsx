@@ -2,25 +2,25 @@
 
 import * as React from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { ChevronDown, ChevronRight, CornerDownRight, Search } from "lucide-react"
+import { ChevronDown, ChevronRight, CornerDownRight } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
+import { SearchInput } from "@/components/shared/search-input"
 import type { CoverageNode } from "@/types/asset-coverage.types"
 import { cn } from "@/lib/utils"
 import { coverageVisuals } from "./coverage-visuals"
 import { COVERAGE_TREE_PAGE_SIZE, COVERAGE_TREE_ROOTS, coverageTreeGroupId, coverageTreeRows, initialCoverageTreeState, type CoverageTreeIndex, type CoverageTreeRow, type CoverageTreeState } from "./coverage-tree-model"
 
-type Props = { index: CoverageTreeIndex; selectedKey: string | null; coverageEnabled: boolean; onSelect: (node: CoverageNode) => void }
+type Props = { index: CoverageTreeIndex; selectedKey: string | null; coverageEnabled: boolean; onSelect: (node: CoverageNode) => void; intranet?: boolean }
 
-export function CoverageTree({ index, selectedKey, coverageEnabled, onSelect }: Props) {
+export function CoverageTree({ index, selectedKey, coverageEnabled, onSelect, intranet = false }: Props) {
   const t = useTranslations("aiTasks.coverageGraph")
-  const [state, setState] = React.useState<CoverageTreeState>(() => initialCoverageTreeState(index))
+  const [state, setState] = React.useState<CoverageTreeState>(() => initialCoverageTreeState(index, intranet ? ["company", "project", "subnet"] : []))
   const [query, setQuery] = React.useState("")
   const listRef = React.useRef<HTMLDivElement>(null)
   const previousSelection = React.useRef<string | null>(null)
   const pendingSelection = React.useRef<string | null>(null)
-  const { rows, matches } = React.useMemo(() => coverageTreeRows(index, state, query), [index, state, query])
+  const { rows, matches } = React.useMemo(() => coverageTreeRows(index, state, query, !intranet), [index, state, query, intranet])
   const searching = Boolean(query.trim())
   const virtualized = rows.length > 150
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
@@ -95,15 +95,14 @@ export function CoverageTree({ index, selectedKey, coverageEnabled, onSelect }: 
         <Icon className="size-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate" title={row.node.label}>{row.node.label}</span>
         {row.reference && <span className="shrink-0 text-xs text-muted-foreground">{t("treeReference")}</span>}
-        {coverageEnabled && row.node.in_scope && row.node.tested && <span className="shrink-0 text-xs text-emerald-600">{t("hasFact")}</span>}
+        {coverageEnabled && row.node.in_scope && row.node.tested && <span className="shrink-0 text-xs text-emerald-600 dark:text-emerald-400">{t(intranet ? "topologyTested" : "hasFact")}</span>}
       </Button>
     </div>
   }
 
   return <div className="flex h-[48vh] min-h-0 min-w-0 flex-1 flex-col lg:h-auto" data-slot="coverage-tree">
-    <div className="flex items-center gap-2 border-b p-3">
-      <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-      <Input type="search" size="sm" value={query} onChange={event => setQuery(event.target.value)} placeholder={t("treeSearchPlaceholder")} aria-label={t("treeSearch")} />
+    <div className="flex items-center border-b p-3">
+      <SearchInput value={query} onChange={event => setQuery(event.target.value)} placeholder={t(intranet ? "intranetSearchPlaceholder" : "treeSearchPlaceholder")} aria-label={t("treeSearch")} />
     </div>
     {searching && <p className="px-4 pt-2 text-xs text-muted-foreground" role="status">{t("treeSearchCount", { count: matches })}</p>}
     <div ref={listRef} className="coverage-tree-viewport min-h-64 flex-1 overflow-y-auto py-2" role="list" aria-label={t("treeView")}>

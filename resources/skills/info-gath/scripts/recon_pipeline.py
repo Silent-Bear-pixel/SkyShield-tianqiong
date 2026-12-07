@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import sys
@@ -15,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from recon_common import (atomic_json, in_scope, lines, load_json, normalize_target,
     normalize_url, origin, parse_dns, run_command, service_id, tool_info, utc_now, write_lines)
+from recon_wordlists import dictionary_path
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -129,8 +131,6 @@ class Pipeline:
             if name not in aliases or item.get('status') == 'success':
                 continue
             entry = dict(source=aliases[name], status='timeout' if item.get('status') == 'timeout' else 'failed')
-            if type(item.get('attempts')) is int and 1 <= item['attempts'] <= 3:
-                entry['attempts'] = item['attempts']
             stderr = self.out / 'raw' / (name + '.stderr')
             if item.get('returncode') == 22 and stderr.is_file():
                 with stderr.open(errors='replace') as stream:
@@ -142,14 +142,70 @@ class Pipeline:
         return state
 
     def brute(self):
-        wl = Path(os.getenv('RECON_DNS_WORDLIST', '/usr/share/seclists/Discovery/DNS/subdomains-top1million-110000.txt'))
-        resolvers = Path(os.getenv('RECON_RESOLVERS', '/usr/share/dnsx/resolvers.txt'))
-        if not self.available('shuffledns') or not wl.is_file() or not resolvers.is_file():
-            return dict(status='skipped', reason='缺少 shuffledns、字典或 resolver 文件')
+        wl = dictionary_path('subdomain')
+        resolvers = dictionary_path('resolver')
         dest = self.out / 'raw/sub-bruteforce.txt'
-        ok = self.command('dns-brute', ['shuffledns', '-d', self.t['target'], '-w', wl, '-r', resolvers, '-silent', '-o', dest])
+        # dnsx ships with the product. Keep raw answers and compare independent
+        # random-label probes before importing wildcard-ambiguous candidates.
+        if self.available('dnsx', True):
+            raw = self.out / 'raw/sub-bruteforce.jsonl'
+            raw.unlink(missing_ok=True)
+            # dnsx accepts a filename or domain for -d. The report directory is
+            # itself named after the domain, so pass an explicit input file.
+            domains = self.out / 'raw/dns-brute-domains.txt'
+            write_lines(domains, [self.t['target']])
+            flags = ['-r', resolvers, '-a', '-aaaa', '-json', '-silent', '-duc']
+            ok = self.command('dns-brute', ['dnsx', '-d', domains, '-w', wl, *flags, '-o', raw])
+            def answers(path):
+                values = {}
+                for line in lines(path):
+                    record = json.loads(line)
+                    if not isinstance(record, dict) or not isinstance(record.get('host'), str):
+                        raise ValueError('dns_brute 返回了无效的 dnsx JSONL')
+                    if not in_scope(record['host'], self.t['target']):
+                        continue
+                    addresses = {str(ipaddress.ip_address(ip)) for key in ('a', 'aaaa') for ip in record.get(key, [])}
+                    if addresses:
+                        values.setdefault(record['host'], set()).update(addresses)
+                return values
+            candidates = answers(raw)
+            parents = set()
+            for host in candidates:
+                parent = host.partition('.')[2]
+                while in_scope(parent, self.t['target']):
+                    parents.add(parent)
+                    if parent == self.t['target']: break
+                    parent = parent.partition('.')[2]
+            probes = {secrets.token_hex(12) + '.' + parent: parent for parent in sorted(parents) for _ in range(2)}
+            wildcard_answers, wildcard_ok = {}, True
+            if probes:
+                probe_list = self.out / 'raw/dns-brute-wildcard-probes.txt'
+                probe_output = self.out / 'raw/dns-brute-wildcard.jsonl'
+                write_lines(probe_list, probes)
+                probe_output.unlink(missing_ok=True)
+                wildcard_ok = self.command('dns-brute-wildcard', ['dnsx', '-l', probe_list, *flags, '-o', probe_output])
+                for host, addresses in answers(probe_output).items():
+                    if host in probes:
+                        wildcard_answers.setdefault(probes[host], set()).update(addresses)
+            ambiguous = [host for host, addresses in candidates.items() if any(
+                host.endswith('.' + parent) and bool(addresses & ips) for parent, ips in wildcard_answers.items())]
+            write_lines(self.out / 'raw/dns-brute-wildcard-candidates.txt', ambiguous)
+            # A failed wildcard probe is incomplete coverage, not proof that
+            # every answer is a real subdomain. Raw candidates remain available.
+            write_lines(dest, [host for host in candidates if host not in ambiguous] if wildcard_ok else [])
+            ok = ok and wildcard_ok
+            engine = 'dnsx'
+        elif self.available('shuffledns') and self.available('massdns'):
+            dest.unlink(missing_ok=True)
+            ok = self.command('dns-brute', ['shuffledns', '-d', self.t['target'], '-w', wl,
+                '-r', resolvers, '-mode', 'bruteforce', '-silent', '-o', dest])
+            engine = 'shuffledns'
+        else:
+            raise RuntimeError('dns_brute 缺少 dnsx（或 shuffledns 与 massdns），请检查应用工具镜像')
         write_lines(self.out / '01-subdomains.txt', lines(self.out / '01-subdomains.txt') + [s for s in lines(dest) if in_scope(s, self.t['target'])])
-        return dict(status='success' if ok else 'partial')
+        self.m['coverage']['dns_brute'] = dict(engine=engine, wordlist=wl.name,
+            resolvers=resolvers.name, discovered=len(lines(dest)), wildcard_filter=True)
+        return dict(status='success' if ok else 'partial', engine=engine)
 
     def dns(self):
         records, failed, ok = [], 0, False
@@ -221,7 +277,6 @@ class Pipeline:
         items = [item for item in data.get('results', []) if isinstance(item, dict) and item.get('stage') != 'service-detail'] if isinstance(data.get('results'), list) else []
         total = len(targets)
         self.m['coverage']['ports'] = dict(total=total,
-            reused=data.get('reused_targets', 0),
             completed=sum(item.get('status') == 'success' for item in items),
             timed_out=sum(item.get('status') == 'timeout' for item in items),
             failed=sum(item.get('status') == 'failed' for item in items),
@@ -301,7 +356,7 @@ class Pipeline:
         self.save()
         ok = self.command('web-batch', [sys.executable, SCRIPTS / 'web_batch.py', entry_file, self.out])
         batch = load_json(self.out / 'raw/web-batch-status.json', {})
-        for name in ('attempted', 'completed', 'partial', 'failed', 'timed_out', 'pending', 'workers', 'per_worker_rate', 'crawler_timed_out', 'crawler_failed', 'failed_requests'):
+        for name in ('attempted', 'completed', 'partial', 'failed', 'timed_out', 'pending', 'workers', 'per_worker_rate'):
             value = batch.get(name)
             if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                 self.m['coverage']['web'][name] = value

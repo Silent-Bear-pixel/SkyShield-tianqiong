@@ -1,0 +1,14 @@
+# Layer onto a Compose deployment built from this source tree. The data path
+# must be the SAME absolute path in Server and on the Docker daemon's host.
+services:
+  server:
+    environment:
+      SKYSHIELD_FIRMWARE_DATA_DIR: ${SKYSHIELD_FIRMWARE_HOST_ROOT:?Set an absolute host directory for firmware data}
+      SKYSHIELD_FIRMWARE_WORKER_IMAGE: ${SKYSHIELD_FIRMWARE_WORKER_IMAGE:-skyshield-firmware-worker:1.0}
+    volumes:
+      - type: bind
+        source: ${SKYSHIELD_FIRMWARE_HOST_ROOT:?Set an absolute host directory for firmware data}
+        target: ${SKYSHIELD_FIRMWARE_HOST_ROOT:?Set an absolute host directory for firmware data}
+      - type: bind
+        source: ${SKYSHIELD_FIRMWARE_DOCKER_SOCKET:-/var/run/docker.sock}
+        target: /var/run/docker.sock

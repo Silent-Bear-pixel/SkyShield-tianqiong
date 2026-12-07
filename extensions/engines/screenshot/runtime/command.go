@@ -2,6 +2,7 @@ package screenshotruntime
 
 import (
 	"fmt"
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	"strconv"
 	"strings"
 	"time"
@@ -54,7 +55,7 @@ func buildHTTPXCommand(candidatePath, workspace string, config enginecontract.Ca
 		"-ob", "-esb", "-ehb",
 		"-srd", workspace,
 	}
-	for _, header := range config.Headers {
+	for _, header := range httpclient.CommandHeaders(config.Headers) {
 		args = append(args, "-H", header)
 	}
 	return httpxCommand{args: args}, nil

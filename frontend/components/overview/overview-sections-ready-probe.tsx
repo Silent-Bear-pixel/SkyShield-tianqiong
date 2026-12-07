@@ -8,7 +8,7 @@ import { useAuth } from "@/hooks/use-auth"
 import { useDatabaseHealth } from "@/hooks/use-database-health"
 import { useAssetStatistics, useServerRuntimeMetrics, useStatisticsHistory } from "@/hooks/use-overview"
 import { useScanStatistics } from "@/hooks/use-scans"
-import { useVulnerabilityStats } from "@/hooks/use-vulnerabilities"
+import { useGlobalVulnerabilityFilterOptions, useVulnerabilityStats } from "@/hooks/use-vulnerabilities"
 
 export interface OverviewSectionsReadyProbeProps {
   onReady: () => void
@@ -24,6 +24,7 @@ export function OverviewSectionsReadyProbe({ onReady }: OverviewSectionsReadyPro
   const tokenModels = useAIUsageModelOptions()
   const databaseHealth = useDatabaseHealth()
   const vulnerabilityStatistics = useVulnerabilityStats()
+  const vulnerabilitySeverities = useGlobalVulnerabilityFilterOptions("severity")
   const [isLazyChunkLoaded, setIsLazyChunkLoaded] = React.useState(false)
   const framesRef = React.useRef<number[]>([])
 
@@ -46,6 +47,7 @@ export function OverviewSectionsReadyProbe({ onReady }: OverviewSectionsReadyPro
     scanStatistics,
     databaseHealth,
     vulnerabilityStatistics,
+    vulnerabilitySeverities,
   ].every((query) => query.isSuccess || query.isError) && !auth.isLoading && (
     !auth.data?.user?.id || [tokenUsage, tokenModels].every((query) => query.isSuccess || query.isError)
   )

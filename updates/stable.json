@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "minimumUpdaterVersion": 1,
-  "version": "2026.12.03",
-  "revision": "c1a7584e03eb1d505bb2f9d13681b713fdd677e0",
-  "publishedAt": "2026-12-03T03:45:33.557728+00:00",
-  "notes": "## 简体中文\n\n- 修复已有 LLM 配置替换 API Key 时保存失败的问题。加密密钥按单个二进制参数写入，模型、上下文窗口、API 地址和代理等设置可一并修改；Key 留空保留原值。\n- 编辑配置在事务内保留当前激活状态，避免旧编辑窗口覆盖更新后的激活选择；名称冲突等失败会整体回滚。新一轮对话使用更新后的配置。\n- 修复日常启动因 Sigstore 信任根服务或环境代理不可用而退出的问题。信任根改为实际验签时加载，实际校验失败仍拒绝安装，不跳过签名验证。\n- 启动失败时显示退出码或信号、对应日志和本次错误原因，并隐藏已知密钥及 URL 凭据；本机健康检查直接访问回环地址，不经过环境代理。\n- 无新增数据库迁移，保留既有数据、密钥和模型配置。\n\n源码提交 `c1a7584e03eb1d505bb2f9d13681b713fdd677e0`；Server、Frontend、Bootstrap、Nginx 配套镜像标签为 `sha-c1a7584e03eb`，平台为 `linux/amd64`。等待当前任务结束后使用 `./update.sh --mode docker` 或 `./update.sh --mode local` 更新。\n\n已通过 LLM 更新 API 端到端与隔离 PostgreSQL 回归、前端编辑测试、类型检查、启动脚本及签名校验并发测试。本次前端镜像使用 Webpack 生产构建。没有执行完整生产升级和备份恢复演练。\n\n## English\n\nFixes existing LLM profile API-key replacement, preserves activation and unchanged credentials, and validates updates through the API and subsequent model calls. Defers Sigstore trust initialization until verification while retaining signature enforcement. Improves native startup diagnostics and makes loopback readiness checks independent of environment proxies. No database migration is added.\n\nAll four `linux/amd64` images are tagged `sha-c1a7584e03eb` for revision `c1a7584e03eb1d505bb2f9d13681b713fdd677e0`. Focused API, database, frontend, startup and signature-verifier checks passed. A full production upgrade and backup restoration drill was not performed.\n\nFull Changelog: https://github.com/Vme18000yuan/SkyShield/compare/v2026.11.27...v2026.12.03\n",
+  "version": "2026.11.17",
+  "revision": "85d3acb7b9b043729f74000ad633a85f491950e3",
+  "publishedAt": "2026-11-17T14:21:13.611991+00:00",
+  "notes": "# SkyShield 2026.11.17\n\n- 新增 SkyShield 本地与 Docker 部署统一的版本检查及管理员确认安装流程，替换本产品对上游 LunaFox 更新配置的依赖。\n- 更新进程独立运行在宿主机，通过私有 Unix socket 与 Server 通信，保留升级阶段和结果，支持 systemd 管理。\n- 安装前检查运行中的扫描/AI 任务、源码修改和磁盘空间；备份数据库及配置，Docker 按镜像摘要安装，本地编译安装。\n- 增加失败恢复记录、重复请求保护和本地历史前端构建清理；成功后保留当前构建及一个回滚构建。\n- 新增固定源码提交与镜像摘要的稳定发布渠道及生成工具。\n- 包含 AGPL-3.0 项目声明和“关于系统”协议标识更新，保留上游及第三方许可。\n\n首次接入需要在维护时间更新部署脚本和服务一次，之后可通过“关于天穹”检查及安装后续版本。自动安装要求官方 Git 克隆目录；旧版部署和 ZIP 部署请参考 docs/16-系统更新.md。\n\n本次完成静态检查和 linux/amd64 镜像构建，没有在当前运行环境执行完整升级、断线恢复或数据库恢复测试。应用停止后出现故障会进入需要恢复状态，不自动回退数据库。\n",
   "images": {
-    "server": "docker.io/solder110/skyshield-server@sha256:36544d20970b014f08c02f25cfc10105bb50b99a2567c0c97e16aff706b5599b",
-    "frontend": "docker.io/solder110/skyshield-frontend@sha256:97d19388b24eced1d08d6d6f65fe99127e704bb26b9add4b87e19f243855daa6",
-    "bootstrap": "docker.io/solder110/skyshield-bootstrap@sha256:8c93821da8d43545e32f8e76cf10ee0731ec5f6d7f9ce549bfa2c2231b75c358",
-    "nginx": "docker.io/solder110/skyshield-nginx@sha256:254ffa59b73a3e45699f7c5bf35a525d38ba3388a6b90ff4afcb7a3025dac018"
+    "server": "docker.io/solder110/skyshield-server@sha256:ce087bb1ff791004868984162f46565e3cc14827dd37f479ea6ccc6e66f9e8e5",
+    "frontend": "docker.io/solder110/skyshield-frontend@sha256:b2c9fca0a99f8dad1091f39b31f75550c261e240086b03f705a4c8ab18b9e3b4",
+    "bootstrap": "docker.io/solder110/skyshield-bootstrap@sha256:c51b97a88f92f3e19ffd8388e93081dfc847fb3121cb6f2d22aab2000aeda9b5",
+    "nginx": "docker.io/solder110/skyshield-nginx@sha256:5416b710bc327408ec93747648096923955b3195145aa5afa3c19d7bb77993e5"
   }
 }

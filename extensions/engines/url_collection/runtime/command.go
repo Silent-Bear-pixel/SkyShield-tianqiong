@@ -2,6 +2,7 @@ package urlcollectionruntime
 
 import (
 	"fmt"
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	"strconv"
 	"strings"
 	"time"
@@ -46,7 +47,7 @@ func buildKatanaCommand(seedPath, outputPath string, config enginecontract.Katan
 			return toolCommand{}, fmt.Errorf("katana %s is invalid", label)
 		}
 	}
-	headerArgs, err := buildHeaderArgs("katana", config.Headers)
+	headerArgs, err := buildHeaderArgs("katana", httpclient.CommandHeaders(config.Headers))
 	if err != nil {
 		return toolCommand{}, err
 	}

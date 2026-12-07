@@ -33,6 +33,9 @@ expected_entries_for_module() {
 	assetregistry)
 		echo "RegisterAssetRegistryRoutes"
 		;;
+	workbench)
+		echo "RegisterWorkbenchRoutes"
+		;;
 	aiworkbench)
 		echo "RegisterAIWorkbenchRoutes RegisterAITaskRoutes RegisterAIScheduleRoutes"
 		;;

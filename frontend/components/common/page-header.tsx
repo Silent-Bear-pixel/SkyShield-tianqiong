@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils"
 import { COMPACT_CONTENT_GUTTER_CLASS } from "@/components/shared/layout/page-shell-density"
 
 interface PageHeaderProps {
-  /** Page code, such as "TGT-01" */
+  /** Page code, such as "TGT-01". An empty code hides the label. */
   code?: string
   /** Main title */
   title: string
@@ -73,9 +73,9 @@ export function PageHeader({
           <h1 className={textRole.pageTitleDisplay}>
             {title}
           </h1>
-          <span className={textRole.monoLabel}>
+          {displayCode && <span className={textRole.monoLabel}>
             /{displayCode}
-          </span>
+          </span>}
         </div>
         {hasMiddle ? (
           <>

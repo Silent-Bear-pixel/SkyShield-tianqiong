@@ -407,10 +407,16 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if p.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,框定探索边界
 	}
+	sysBody += CredentialEvidenceInstructions
 	system, boundary := deferredSystem(sysBody, def)
 	// planner 无自身墙钟预算;有 deadline 时把 MaxDuration 夹逼到剩余,让在跑的规划轮在
 	// 任务到点时进收尾(因超时→任务超时词,因步数→per-run 词)。
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, p.runTimeout)
+	if tc.Final {
+		// Workers have already checkpointed. The final planner must not inherit
+		// an expired exploration deadline or an implicit run timer.
+		maxDur = 0
+	}
 	settle := wrapupSettlementContext(ctx, "planner", nil)
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTaskContext(ctx, "planner", nil, clamped)

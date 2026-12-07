@@ -45,6 +45,10 @@ type ContentBlock struct {
 	ID    string          `json:"id,omitempty"`
 	Name  string          `json:"name,omitempty"`
 	Input json.RawMessage `json:"input,omitempty"`
+	// InvalidInput retains malformed model arguments as quoted transcript data.
+	// Input is then {} for JSON/provider transport only. Execution must consult
+	// ToolInput so this placeholder can never silently become default arguments.
+	InvalidInput string `json:"invalid_input,omitempty"`
 
 	// ToolResult: the outcome of a tool, fed back to the model.
 	ToolUseID string         `json:"tool_use_id,omitempty"`

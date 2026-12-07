@@ -48,11 +48,13 @@ type QueryInput struct {
 	NonStreaming bool
 	WorkingDir   string
 	AgentID      string
-	// ToolOutputDir, when set, makes oversized tool output spill to a file there
-	// (full content kept) instead of being discarded; MaxToolOutputChars sets the
-	// per-tool output budget (head size; 0 = default 30000). See tool.Capture.
-	ToolOutputDir      string
-	MaxToolOutputChars int
+	// ToolOutputDir stores complete result snapshots. MaxToolOutputChars is an
+	// optional per-call byte ceiling within the shared ToolResultBudget; without
+	// a model budget the legacy Capture limit defaults to 30000 bytes.
+	ToolOutputDir        string
+	MaxToolOutputChars   int
+	ToolResultBudget     func() (windowTokens, replyTokens int)
+	ReportOutputCoverage bool
 
 	// Tasks, when non-nil, is the background-task manager shared with the tools.
 	// The loop drains its completion notifications into the conversation between
@@ -103,7 +105,7 @@ type QueryInput struct {
 	// This does not limit normal tool turns or cumulative token usage.
 	FinalResponsePrompt string
 
-	// Settlement, when non-nil with a Prompt, runs a bounded wrap-up phase the
+	// Settlement, when non-nil with a Prompt, runs a wrap-up phase the
 	// moment a budget (MaxTurns/MaxDuration) is hit: it injects Prompt as a user
 	// turn and hides DisabledTools, so a budget-terminated run can checkpoint its
 	// findings instead of ending abruptly. The run still finishes with the budget's
@@ -113,9 +115,9 @@ type QueryInput struct {
 
 // Settlement configures the wrap-up phase that runs when a budget is hit.
 type Settlement struct {
-	MaxDuration   time.Duration // hard wall-clock settlement cap; default 30 seconds
+	MaxDuration   time.Duration // optional wall-clock cap; 0 = unlimited
 	Prompt        string        // wrap-up instruction injected as a user turn (empty = settlement off)
-	MaxTurns      int           // turn budget for the wrap-up phase itself (0 = default 2)
+	MaxTurns      int           // optional turn budget for wrap-up; 0 = unlimited
 	DisabledTools []string      // tool names hidden from the model during wrap-up (e.g. ["Bash"])
 	// PromptByReason optionally overrides Prompt based on WHY the run settled
 	// (keyed by the terminal reason, e.g. ReasonTimeout / ReasonMaxTurns). When the
@@ -146,12 +148,6 @@ type Compactor interface {
 	Pre(ctx context.Context, msgs []llm.Message, lastInputTokens int) []llm.Message
 	Reactive(ctx context.Context, msgs []llm.Message) ([]llm.Message, bool)
 	IsOverflow(err error) bool
-}
-
-// RequestBudgeter accounts for the non-conversation portion of a request.
-// Optional so third-party context managers keep their existing contract.
-type RequestBudgeter interface {
-	SetRequestBudget(overheadTokens, maxOutputTokens int)
 }
 
 // ContextView is optionally implemented by a Compactor that builds the request
@@ -267,6 +263,7 @@ type loop struct {
 	stopHookActive               bool
 	budget                       budgetTracker
 	lastContinue                 ContinueReason
+	outputs                      *tool.OutputStore
 }
 
 const (
@@ -367,6 +364,16 @@ func countBoundaries(msgs []llm.Message) int {
 }
 
 func (l *loop) finish(reason TerminalReason, err error, text string) {
+	if l.in.ReportOutputCoverage && l.outputs != nil && err == nil && strings.TrimSpace(text) != "" {
+		if note := l.outputs.UnreadNotice(); note != "" {
+			suffix := "\n\n" + note
+			text += suffix
+			msg := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(suffix)}}
+			l.messages = append(l.messages, msg)
+			l.record(msg, llm.Usage{})
+			l.emit(Event{Kind: KindText, Text: suffix})
+		}
+	}
 	if persistErr := l.persistenceError(); persistErr != nil {
 		reason, err = ReasonPersistenceError, persistErr
 	}
@@ -391,6 +398,9 @@ func (l *loop) maxTokens() int {
 }
 
 func (l *loop) run() {
+	if l.in.ToolOutputDir != "" {
+		l.outputs = tool.NewOutputStore(l.in.ToolOutputDir)
+	}
 	var schemas []llm.ToolSchema
 	if l.in.Tools != nil {
 		schemas = l.in.Tools.Schemas()
@@ -452,16 +462,8 @@ func (l *loop) run() {
 			return
 		}
 
-		l.maybeInjectTodoReminder()
 		// Non-destructive proactive compaction (MicroCompact → AutoCompact).
 		if l.in.Compactor != nil {
-			if budget, ok := l.in.Compactor.(RequestBudgeter); ok {
-				static := llm.CompletionRequest{System: l.in.System, Tools: schemas}
-				if l.in.SystemReminder != "" {
-					static.Messages = []llm.Message{llm.UserText(l.in.SystemReminder)}
-				}
-				budget.SetRequestBudget(llm.EstimateRequestTokens(static)+8, l.maxTokens())
-			}
 			l.messages = l.in.Compactor.Pre(l.toolCtx, l.messages, l.lastInputTokens)
 			l.recordNewBoundary()
 		}
@@ -531,16 +533,13 @@ func (l *loop) run() {
 				return
 			}
 			// Reactive recovery from prompt-too-long: one forced AutoCompact, then retry.
-			if l.in.Compactor != nil && l.in.Compactor.IsOverflow(streamErr) {
-				if !l.hasAttemptedReactiveCompact {
-					l.hasAttemptedReactiveCompact = true
-					if msgs, ok := l.in.Compactor.Reactive(l.ctx, l.messages); ok {
-						l.messages = msgs
-						l.lastInputTokens = 0 // the rejected request no longer describes this view
-						l.recordNewBoundary()
-						l.lastContinue = ContinueReactiveCompactRetry
-						continue
-					}
+			if l.in.Compactor != nil && l.in.Compactor.IsOverflow(streamErr) && !l.hasAttemptedReactiveCompact {
+				l.hasAttemptedReactiveCompact = true
+				if msgs, ok := l.in.Compactor.Reactive(l.ctx, l.messages); ok {
+					l.messages = msgs
+					l.recordNewBoundary()
+					l.lastContinue = ContinueReactiveCompactRetry
+					continue
 				}
 				l.finish(ReasonPromptTooLong, streamErr, "")
 				return
@@ -553,7 +552,7 @@ func (l *loop) run() {
 		turnUsage := usageDelta(usageBefore, l.usage)
 		// The size the model just reported for its input, preferred by the
 		// compactor over local estimation on the next turn's gate check.
-		l.lastInputTokens = turnUsage.InputTokens
+		l.lastInputTokens = turnUsage.InputTokens + turnUsage.OutputTokens
 		l.record(asst, turnUsage)
 		// surface cumulative usage after each model turn so hosts can show live token
 		// counts during a run (not just at the terminal event).
@@ -685,10 +684,9 @@ func (l *loop) run() {
 		iterations = 0
 		l.stopHookActive = false // a real turn happened; stop hooks may fire fresh
 		if l.settling {
-			// wrap-up phase: bounded by its own small turn budget. When spent, finish
-			// with the original budget reason (not "completed").
+			// Only an explicit wrap-up turn budget bounds checkpointing.
 			l.settleTurn++
-			if l.settleTurn >= l.settleMaxTurns() {
+			if limit := l.settleMaxTurns(); limit > 0 && l.settleTurn >= limit {
 				l.finish(l.settleReason, nil, "")
 				return
 			}
@@ -718,12 +716,12 @@ func (l *loop) run() {
 	}
 }
 
-// settleMaxTurns is the wrap-up phase's own turn budget (default 2).
+// settleMaxTurns is the explicit wrap-up turn budget; zero means unlimited.
 func (l *loop) settleMaxTurns() int {
 	if l.in.Settlement != nil && l.in.Settlement.MaxTurns > 0 {
 		return l.in.Settlement.MaxTurns
 	}
-	return 2
+	return 0
 }
 
 // beginSettlement enters the wrap-up phase when configured: injects the caller's
@@ -748,11 +746,12 @@ func (l *loop) beginSettlement(reason TerminalReason, schemas *[]llm.ToolSchema)
 	l.settling = true
 	l.settleReason = reason
 	l.settleTurn = 0
-	budget := s.MaxDuration
-	if budget <= 0 {
-		budget = 30 * time.Second
+	settleCtx := llm.WithBudgetSettlement(l.ctx)
+	if s.MaxDuration > 0 {
+		l.toolCtx, l.settleCancel = context.WithTimeout(settleCtx, s.MaxDuration)
+	} else {
+		l.toolCtx, l.settleCancel = context.WithCancel(settleCtx)
 	}
-	l.toolCtx, l.settleCancel = context.WithTimeout(llm.WithBudgetSettlement(l.ctx), budget)
 	if len(s.DisabledTools) > 0 {
 		*schemas = filterToolSchemas(*schemas, s.DisabledTools)
 	}
@@ -924,9 +923,15 @@ func (l *loop) requestMessages() []llm.Message {
 }
 
 func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exec *streamExec, stopReason string, err error, consumerStopped, aborted bool) {
+	l.maybeInjectTodoReminder()
 	msgs := l.requestMessages()
 	if l.in.SystemReminder != "" {
 		msgs = append([]llm.Message{llm.UserText(l.in.SystemReminder)}, msgs...)
+	}
+	if l.outputs != nil {
+		if note := l.outputs.UnreadNotice(); note != "" {
+			msgs = append(msgs, llm.UserText(note))
+		}
 	}
 	req := llm.CompletionRequest{
 		System:          l.in.System,
@@ -941,6 +946,7 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 	}
 	exec = newStreamExec(l)
 	acc := llm.NewAccumulator()
+	defer func() { exec.outputBudget.prepare(req, asst, acc.Usage) }()
 
 	var building bool
 	var curID, curName string
@@ -950,12 +956,10 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 			return true
 		}
 		building = false
-		raw := strings.TrimSpace(curInput.String())
+		raw := curInput.String()
 		curInput.Reset()
-		if raw == "" || !jsonValid(raw) {
-			raw = "{}"
-		}
 		block := llm.ContentBlock{Type: llm.BlockToolUse, ID: curID, Name: curName, Input: []byte(raw)}
+		block = block.NormalizeToolInput()
 		if journalErr := l.recordToolIntent(block); journalErr != nil {
 			err = journalErr
 			return true
@@ -1006,6 +1010,7 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 	l.usage.Add(acc.Usage)
 	asst = acc.Message()
 	stopReason = acc.StopReason
+	exec.outputBudget.prepare(req, asst, acc.Usage)
 	if err != nil {
 		return asst, exec, stopReason, err, false, false
 	}
@@ -1027,6 +1032,14 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 func (l *loop) completeAndExecute(req llm.CompletionRequest) (asst llm.Message, exec *streamExec, stopReason string, err error, consumerStopped, aborted bool) {
 	exec = newStreamExec(l)
 	msg, sr, usage, cerr := l.deps.CallModelSync(l.toolCtx, req)
+	// Providers and host callbacks can return malformed RawMessage arguments.
+	// Normalize before either journaling or appending the assistant message.
+	content := make([]llm.ContentBlock, len(msg.Content))
+	for i, b := range msg.Content {
+		content[i] = b.NormalizeToolInput()
+	}
+	msg.Content = content
+	exec.outputBudget.prepare(req, msg, usage)
 	if cerr != nil {
 		return asst, exec, "", cerr, false, false
 	}
@@ -1064,36 +1077,4 @@ func (l *loop) completeAndExecute(req llm.CompletionRequest) (asst llm.Message, 
 		return asst, exec, stopReason, nil, true, false
 	}
 	return asst, exec, stopReason, nil, false, ab
-}
-
-func jsonValid(s string) bool {
-	// minimal check used only to guard tool input assembly
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return false
-	}
-	depth := 0
-	inStr := false
-	esc := false
-	for _, r := range s {
-		if inStr {
-			if esc {
-				esc = false
-			} else if r == '\\' {
-				esc = true
-			} else if r == '"' {
-				inStr = false
-			}
-			continue
-		}
-		switch r {
-		case '"':
-			inStr = true
-		case '{', '[':
-			depth++
-		case '}', ']':
-			depth--
-		}
-	}
-	return depth == 0 && !inStr
 }

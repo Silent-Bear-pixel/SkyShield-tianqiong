@@ -9,6 +9,7 @@ import (
 	"github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/tool"
 	"github.com/google/uuid"
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	"github.com/yyhuni/lunafox/server/internal/httpoutbound"
 	assets "github.com/yyhuni/lunafox/server/internal/modules/assetregistry/application"
 	"io"
@@ -163,13 +164,13 @@ func buildCustomTool(row artexdb.Tool, base []tool.CoreTool, python func(context
 			for key, value := range spec.Headers {
 				request.Header.Set(key, renderCustomTemplate(value, parameters, func(value string) string { return value }))
 			}
-			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport := httpclient.CloneDefaultTransport()
 			transport.Proxy = httpoutbound.RecordingProxy(ctx, httpoutbound.DefaultProxyController.WithProfileProxy(spec.Proxy))
 			if err = httpoutbound.ApplyRecordingTrust(ctx, transport); err != nil {
 				return tool.Errorf("HTTP 录制证书不可用"), nil
 			}
 			defer transport.CloseIdleConnections()
-			response, err := (&http.Client{Transport: transport, Timeout: time.Duration(timeout) * time.Millisecond}).Do(request)
+			response, err := (&http.Client{Transport: httpclient.WithBrowserHeaders(transport), Timeout: time.Duration(timeout) * time.Millisecond}).Do(request)
 			if err != nil {
 				return tool.Errorf("HTTP 请求失败"), nil
 			}

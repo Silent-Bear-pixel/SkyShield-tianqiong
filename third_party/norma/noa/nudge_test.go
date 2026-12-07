@@ -27,9 +27,9 @@ func nudgeAt(t *testing.T, tokenCount, t1Tokens int, mutate func(*CompressionSta
 
 func TestResolveAdaptiveGrowth(t *testing.T) {
 	n := DefaultConfig(200000).Nudge
-	// min(50000, max(50000, round(200000*0.05)=10000)) = 50000
-	if got := resolveAdaptiveGrowth(200000, n); got != 50000 {
-		t.Fatalf("adaptive growth for a 200k window = %d, want 50000", got)
+	// 5% is inside the 5K..50K clamp band.
+	if got := resolveAdaptiveGrowth(200000, n); got != 10000 {
+		t.Fatalf("adaptive growth for a 200k window = %d, want 10000", got)
 	}
 	if got := resolveAdaptiveGrowth(0, n); got != n.GrowthFloor {
 		t.Fatalf("adaptive growth with no limit = %d, want the floor", got)
@@ -38,7 +38,7 @@ func TestResolveAdaptiveGrowth(t *testing.T) {
 
 func TestGrowthFloor(t *testing.T) {
 	n := DefaultConfig(200000).Nudge
-	// max(20000, 0.45*50000=22500) = 22500
+	// max(5000, 0.45*50000=22500) = 22500
 	if got := growthFloorOf(50000, n); got != 22500 {
 		t.Fatalf("growth floor = %d, want 22500", got)
 	}
@@ -46,12 +46,13 @@ func TestGrowthFloor(t *testing.T) {
 
 // Below the cadence gate the nudge stays quiet, however much is compressible.
 func TestNudgeHoldsBelowCadence(t *testing.T) {
-	d := nudgeAt(t, 100000, 60000, func(st *CompressionState, _ *Config) {
-		st.Nudge.LastNudgeShownTokens = 95000 // grew only 5000
-		st.Nudge.LastPerMessageNudgeTokens = 95000
+	d := nudgeAt(t, 100000, 60000, func(st *CompressionState, cfg *Config) {
+		baseline := 100000 - NudgeGrowthFloor(*cfg) + 1
+		st.Nudge.LastNudgeShownTokens = baseline
+		st.Nudge.LastPerMessageNudgeTokens = baseline
 	})
 	if d.ShouldInject {
-		t.Fatalf("injected despite growing only 5000 of 22500: %s", d.Reason)
+		t.Fatalf("injected just below the cadence boundary: %s", d.Reason)
 	}
 	if !strings.Contains(d.Reason, "below cadence") {
 		t.Fatalf("reason = %q, want it to name the cadence gate", d.Reason)
@@ -60,7 +61,7 @@ func TestNudgeHoldsBelowCadence(t *testing.T) {
 
 func TestNudgeFiresOnGrowthWithBacklog(t *testing.T) {
 	d := nudgeAt(t, 120000, 60000, func(st *CompressionState, _ *Config) {
-		st.Nudge.LastNudgeShownTokens = 90000 // grew 30000 > 22500
+		st.Nudge.LastNudgeShownTokens = 90000 // grew more than the cadence step
 		st.Nudge.LastPerMessageNudgeTokens = 90000
 	})
 	if !d.ShouldInject || d.Tier != 1 {
@@ -75,7 +76,7 @@ func TestNudgeHoldsWhenBacklogTooSmall(t *testing.T) {
 		st.Nudge.LastPerMessageNudgeTokens = 90000
 	})
 	if d.ShouldInject {
-		t.Fatalf("injected with only 5000 pending against a 50000 threshold: %s", d.Reason)
+		t.Fatalf("injected with only 5000 pending against a 10000 threshold: %s", d.Reason)
 	}
 }
 
@@ -93,6 +94,33 @@ func TestNudgeFirstSightNeedsUsageFloor(t *testing.T) {
 	d := nudgeAt(t, 80000, 60000, nil)
 	if d.ShouldInject {
 		t.Fatalf("first sight below the usage floor must not inject: %s", d.Reason)
+	}
+}
+
+func TestNudgeHoldsBelowUsageFloorDespiteGrowth(t *testing.T) {
+	for _, tokens := range []int{40000, 89999, 90000} {
+		d := nudgeAt(t, tokens, 30000, func(st *CompressionState, _ *Config) {
+			st.Nudge.LastNudgeShownTokens = 5000
+			st.Nudge.LastPerMessageNudgeTokens = 5000
+		})
+		if d.ShouldInject != (tokens >= 90000) {
+			t.Fatalf("usage floor ignored at %d: %s", tokens, d.Reason)
+		}
+	}
+}
+
+func TestGrowthConsolidationIsNotStarvedByRawBacklog(t *testing.T) {
+	d := nudgeAt(t, 120000, 15000, func(st *CompressionState, _ *Config) {
+		st.Nudge.LastNudgeShownTokens = 90000
+		st.Nudge.LastPerMessageNudgeTokens = 90000
+		for i := range 5 {
+			b := block("b"+string(rune('1'+i)), 1, "gone")
+			b.Summary = strings.Repeat("summary ", 2000)
+			st.Blocks = append(st.Blocks, b)
+		}
+	})
+	if !d.ShouldInject || d.Tier != 2 {
+		t.Fatalf("raw content starved consolidation: %+v", d)
 	}
 }
 
@@ -138,7 +166,7 @@ func TestNudgeTier2OnBlockCount(t *testing.T) {
 	d := nudgeAt(t, 120000, 0, func(st *CompressionState, _ *Config) {
 		for i := range 5 {
 			b := block("b"+string(rune('1'+i)), 1, "gone")
-			b.Summary = strings.Repeat("summary text ", 40)
+			b.Summary = strings.Repeat("summary text ", 400)
 			st.Blocks = append(st.Blocks, b)
 		}
 		st.Nudge.LastNudgeShownTokens = 90000
@@ -152,13 +180,30 @@ func TestNudgeTier2OnBlockCount(t *testing.T) {
 	}
 }
 
+func TestTinySummariesDoNotDisplaceRawCompression(t *testing.T) {
+	for _, raw := range []int{0, 15000} {
+		d := nudgeAt(t, 120000, raw, func(st *CompressionState, _ *Config) {
+			for i := range 5 {
+				b := block("b"+string(rune('1'+i)), 1, "gone")
+				b.Summary = strings.Repeat("summary text ", 40)
+				st.Blocks = append(st.Blocks, b)
+			}
+			st.Nudge.LastNudgeShownTokens = 90000
+			st.Nudge.LastPerMessageNudgeTokens = 90000
+		})
+		if raw == 0 && d.ShouldInject || raw > 0 && (!d.ShouldInject || d.Tier != 1) {
+			t.Fatalf("tiny summaries displaced useful work (raw=%d): %s", raw, d.Reason)
+		}
+	}
+}
+
 // Block count alone is not enough: a nearly empty context has nothing to gain
 // from consolidation, and the turn would be wasted.
 func TestNudgeTier2NeedsUsageFloor(t *testing.T) {
 	d := nudgeAt(t, 60000, 0, func(st *CompressionState, _ *Config) { // 30% usage
 		for i := range 5 {
 			b := block("b"+string(rune('1'+i)), 1, "gone")
-			b.Summary = strings.Repeat("summary text ", 40)
+			b.Summary = strings.Repeat("summary text ", 400)
 			st.Blocks = append(st.Blocks, b)
 		}
 		st.Nudge.LastNudgeShownTokens = 30000
@@ -175,7 +220,7 @@ func TestNudgeTierCadence(t *testing.T) {
 	setup := func(st *CompressionState, _ *Config) {
 		for i := range 5 {
 			b := block("b"+string(rune('1'+i)), 1, "gone")
-			b.Summary = strings.Repeat("summary text ", 40)
+			b.Summary = strings.Repeat("summary text ", 400)
 			st.Blocks = append(st.Blocks, b)
 		}
 		st.Nudge.LastNudgeShownTokens = 90000
@@ -196,7 +241,7 @@ func TestNudgeTiersDisabled(t *testing.T) {
 		cfg.Tiers.Enabled = false
 		for i := range 8 {
 			b := block("b"+string(rune('1'+i)), 1, "gone")
-			b.Summary = strings.Repeat("summary text ", 40)
+			b.Summary = strings.Repeat("summary text ", 400)
 			st.Blocks = append(st.Blocks, b)
 		}
 		st.Nudge.LastNudgeShownTokens = 90000

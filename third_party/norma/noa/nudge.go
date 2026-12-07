@@ -12,8 +12,7 @@ func resolveAdaptiveGrowth(limit int, n NudgeConfig) int {
 	if limit <= 0 {
 		return n.GrowthFloor
 	}
-	// Absolute defaults tuned for large windows must fit smaller profiles too.
-	return min(n.GrowthCap, max(n.GrowthFloor, roundHalfUp(float64(limit)*n.GrowthRatio)), max(1000, limit*2/5))
+	return min(n.GrowthCap, max(n.GrowthFloor, roundHalfUp(float64(limit)*n.GrowthRatio)))
 }
 
 // growthFloorOf is the cadence gate: how much the context must grow before
@@ -67,7 +66,7 @@ func DecideNudge(in DecideNudgeInput) NudgeDecision {
 	}
 
 	adaptive := resolveAdaptiveGrowth(limit, cfg.Nudge)
-	floor := NudgeGrowthFloor(cfg)
+	floor := growthFloorOf(adaptive, cfg.Nudge)
 	minBen := cfg.minPressureBenefit()
 
 	overLimit := usage >= cfg.Nudge.MaxContextLimitPct
@@ -106,6 +105,13 @@ func DecideNudge(in DecideNudgeInput) NudgeDecision {
 
 	if pressure {
 		decidePressure(&d, tiers, cfg, minBen)
+		return d
+	}
+	// Adaptive cadence must not turn a healthy, mostly empty request into a
+	// compression loop. Require the same usage floor on later growth nudges as
+	// on first sight, including after a successful compression re-anchors it.
+	if usage < cfg.Nudge.MinContextLimitPct {
+		d.Reason = fmt.Sprintf("below usage floor at %.0f%%; %s", usage*100, pendingSummary(tiers))
 		return d
 	}
 
@@ -159,34 +165,17 @@ func decideGrowth(d *NudgeDecision, in DecideNudgeInput, tiers map[Tier]tierPend
 	cfg Config, adaptive, floor int) {
 
 	tier2Threshold := roundHalfUp(float64(adaptive) * cfg.Nudge.Tier2GrowthMultiplier)
-	// Count-based tier triggers also need a usage floor. Without it a session
-	// with a handful of blocks but a nearly empty context would spend a turn
-	// consolidating for no benefit.
+	// A block count alone says nothing about the space a consolidation saves.
+	// Tiny summaries must not displace raw compression and leave the request
+	// almost as full, triggering another nudge just a few turns later.
 	usageFloor := cfg.Nudge.MinContextLimitPct
-	t2CountReady := tiers[2].count >= cfg.Tiers.Tier2Trigger && d.ContextUsage >= usageFloor
-	t3CountReady := tiers[3].count >= cfg.Tiers.Tier3Trigger && d.ContextUsage >= usageFloor
-	// Do not let a steady stream of raw tool output starve consolidation of
-	// summaries that already consume a material share of a small window.
-	if cfg.Tiers.Enabled {
-		for _, tier := range []Tier{3, 2} {
-			ready := t2CountReady
-			if tier == 3 {
-				ready = t3CountReady
-			}
-			if ready && tiers[tier].pending >= cfg.minPressureBenefit() && tierCadenceReady(in.State, tier, in.TokenCount, floor) {
-				d.ShouldInject, d.Tier, d.TierTargetBlocks = true, tier, tiers[tier].blocks
-				d.Reason = fmt.Sprintf("growth: consolidate tier %d backlog (%d tokens)", tier, tiers[tier].pending)
-				return
-			}
-		}
-	}
+	minBenefit := cfg.minPressureBenefit()
+	t2CountReady := tiers[2].count >= cfg.Tiers.Tier2Trigger && d.ContextUsage >= usageFloor && tiers[2].pending >= minBenefit
+	t3CountReady := tiers[3].count >= cfg.Tiers.Tier3Trigger && d.ContextUsage >= usageFloor && tiers[3].pending >= minBenefit
 
-	if tiers[1].pending >= adaptive {
-		d.ShouldInject = true
-		d.Tier = 1
-		d.Reason = fmt.Sprintf("growth: tier 1 has %d pending (>= %d); %s", tiers[1].pending, adaptive, pendingSummary(tiers))
-		return
-	}
+	// Give eligible consolidation a chance before raw compression. Otherwise
+	// a steady stream of raw content starves higher tiers indefinitely, even
+	// when their summaries have more pending tokens than the new raw backlog.
 	if cfg.Tiers.Enabled {
 		if t2CountReady || (tiers[2].pending >= tier2Threshold && tiers[2].pending > tiers[1].pending) {
 			if tierCadenceReady(in.State, 2, in.TokenCount, floor) {
@@ -213,6 +202,12 @@ func decideGrowth(d *NudgeDecision, in DecideNudgeInput, tiers map[Tier]tierPend
 			d.Reason = "blocked: T3 (cadence); " + pendingSummary(tiers)
 			return
 		}
+	}
+	if tiers[1].pending >= adaptive {
+		d.ShouldInject = true
+		d.Tier = 1
+		d.Reason = fmt.Sprintf("growth: tier 1 has %d pending (>= %d); %s", tiers[1].pending, adaptive, pendingSummary(tiers))
+		return
 	}
 	d.Reason = "growth ready but no tier qualifies; " + pendingSummary(tiers)
 }
@@ -340,9 +335,5 @@ func stampNudge(state *CompressionState, cfg Config, tokenCount int, d NudgeDeci
 // nudge may resume. Reusing the same unit the pacing already speaks in keeps
 // the behaviour predictable and avoids one more knob to tune.
 func NudgeGrowthFloor(cfg Config) int {
-	floor := growthFloorOf(resolveAdaptiveGrowth(cfg.ModelContextLimit, cfg.Nudge), cfg.Nudge)
-	if cfg.ModelContextLimit > 0 {
-		floor = min(floor, max(1000, cfg.ModelContextLimit/8))
-	}
-	return floor
+	return growthFloorOf(resolveAdaptiveGrowth(cfg.ModelContextLimit, cfg.Nudge), cfg.Nudge)
 }

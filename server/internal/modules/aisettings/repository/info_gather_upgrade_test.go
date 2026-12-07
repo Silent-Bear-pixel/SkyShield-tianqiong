@@ -93,6 +93,35 @@ func TestInfoGatherUpgradeOnIsolatedPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := NewSkillStore(orm, source)
+	t.Run("dictionary phase schema upgrade preserves operator settings", func(t *testing.T) {
+		_, err := db.ExecContext(ctx, `CREATE TABLE ai_tool_catalog(tenant_id UUID NOT NULL,key TEXT NOT NULL,system BOOLEAN NOT NULL,description TEXT NOT NULL,schema JSONB NOT NULL,agents JSONB NOT NULL,enabled BOOLEAN NOT NULL,kind TEXT NOT NULL,exec JSONB NOT NULL,deferred BOOLEAN NOT NULL,PRIMARY KEY(tenant_id,key))`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog := NewToolCatalogStore(orm)
+		old := settings.ToolRecord{Key: "run_info_gather_phase", System: true, Description: "operator description", Enabled: false, Agents: []string{"custom_agent"}, Kind: "builtin", Schema: []byte(`{"type":"object","properties":{"phase":{"type":"string"}},"required":["phase"]}`)}
+		if err := catalog.SeedToolCatalog(ctx, []settings.ToolRecord{old}); err != nil {
+			t.Fatal(err)
+		}
+		updated := old
+		updated.Description = "new shipped description"
+		updated.Enabled = true
+		updated.Agents = []string{"info_gatherer"}
+		updated.Schema = []byte(`{"type":"object","properties":{"phase":{"type":"string"},"wordlist":{"type":"string"},"resolvers":{"type":"string"}},"required":["phase"]}`)
+		for range 2 {
+			if err := catalog.SeedToolCatalog(ctx, []settings.ToolRecord{updated}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var description, agents string
+		var enabled, wordlist, resolvers bool
+		if err := db.QueryRowContext(ctx, `SELECT description,agents::text,enabled,jsonb_exists(schema->'properties','wordlist'),jsonb_exists(schema->'properties','resolvers') FROM ai_tool_catalog WHERE key='run_info_gather_phase'`).Scan(&description, &agents, &enabled, &wordlist, &resolvers); err != nil {
+			t.Fatal(err)
+		}
+		if description != "operator description" || enabled || !strings.Contains(agents, "custom_agent") || !wordlist || !resolvers {
+			t.Fatalf("upgrade lost settings: %s %s %v %v %v", description, agents, enabled, wordlist, resolvers)
+		}
+	})
 	original := map[string]string{"scripts/a.py": digestString("original a"), "scripts/b.py": digestString("original b"), "scripts/new.py": ""}
 	read := func(name string) (string, int) {
 		t.Helper()

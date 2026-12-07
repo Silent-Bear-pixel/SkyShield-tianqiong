@@ -1054,11 +1054,19 @@ func TestInitialSchemaDefinesNotificationHardCut(t *testing.T) {
 	up := readInitialSchema(t)
 	down := readInitialSchemaDown(t)
 
-	inboxKindConstraint := "kind VARCHAR(64) NOT NULL CHECK (kind IN (" + notificationKindSQLList(notificationdomain.InboxSupportedKinds()) + "))"
+	// The published baseline is frozen. AI finding kinds were added by 000071,
+	// so comparing 000001 with today's domain vocabulary would demand rewriting
+	// an already published migration.
+	baselineKinds := []notificationdomain.Kind{
+		notificationdomain.KindScanSucceeded, notificationdomain.KindScanFailed,
+		notificationdomain.KindVulnerabilityObserved, notificationdomain.KindAgentOffline,
+		notificationdomain.KindNucleiPOCSyncSucceeded, notificationdomain.KindNucleiPOCSyncFailed,
+	}
+	inboxKindConstraint := "kind VARCHAR(64) NOT NULL CHECK (kind IN (" + notificationKindSQLList(baselineKinds) + "))"
 	for _, table := range []string{"notification_outbox", "notification_fact", "notification_inbox"} {
 		definition := regexp.MustCompile(`(?s)CREATE TABLE IF NOT EXISTS ` + regexp.QuoteMeta(table) + ` \((.*?)\);`).FindStringSubmatch(up)
 		if len(definition) != 2 || !strings.Contains(definition[1], inboxKindConstraint) {
-			t.Fatalf("%s must accept the complete inbox kind vocabulary", table)
+			t.Fatalf("%s must preserve the frozen baseline inbox kind vocabulary", table)
 		}
 	}
 	destinationKindConstraint := "kind VARCHAR(64) NOT NULL CHECK (kind IN (" + notificationKindSQLList(notificationdomain.ExternallyDeliverableKinds()) + "))"
@@ -1192,6 +1200,21 @@ func TestInitialSchemaDefinesNucleiSyncCancellationLifecycleAndSingleton(t *test
 	}
 	if !strings.Contains(up, "idx_nuclei_poc_sync_task_lease_recovery") {
 		t.Fatal("nuclei sync task baseline must index stale lease recovery")
+	}
+}
+
+// The complete vocabulary belongs to the forward migration, not frozen 000001.
+func TestFindingNotificationForwardMigrationSupportsCurrentVocabulary(t *testing.T) {
+	raw, err := os.ReadFile("migrations/000071_artex_finding_notifications.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "CHECK(kind IN (" + strings.ReplaceAll(notificationKindSQLList(notificationdomain.InboxSupportedKinds()), ", ", ",") + "))"
+	for _, table := range []string{"notification_outbox", "notification_fact", "notification_inbox"} {
+		statement := "ALTER TABLE public." + table + " ADD CONSTRAINT " + table + "_kind_check " + want
+		if !strings.Contains(string(raw), statement) {
+			t.Fatalf("%s forward constraint is missing current notification kinds", table)
+		}
 	}
 }
 

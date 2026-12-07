@@ -426,12 +426,12 @@ export interface Company {
 }
 
 // ---- Exploration graph (per task) ----
-export type ExploreKind = "task" | "begin" | "goal" | "intent" | "fact" | "finding" | "hint" | "digest";
+export type ExploreKind = "task" | "begin" | "goal" | "intent" | "fact" | "finding" | "hint" | "digest" | "end";
 export type GoalState = "open" | "met" | "abandoned";
 export type IntentState = "open" | "running" | "paused" | "done" | "blocked" | "exhausted" | "stopped";
 export type FindingState = "confirmed" | "dismissed";
 export type HintState = "active" | "consumed";
-export type ExploreRel = "spawns" | "derived_from" | "yields" | "proves" | "covers";
+export type ExploreRel = "spawns" | "derived_from" | "yields" | "proves" | "covers" | "scope" | "concludes";
 
 export interface TaskNode {
   id: string;
@@ -795,6 +795,8 @@ export interface FindingRetest {
 
 export interface Conversation {
   id: string;
+  firmware_project_id?: string;
+  firmware_run_id?: string;
   running?: boolean; // live server state, returned with the conversation list
   review_read_only?: boolean;
   agent_key: string;

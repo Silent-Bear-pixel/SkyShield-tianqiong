@@ -2,9 +2,12 @@ package application
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yyhuni/lunafox/server/internal/modules/system/domain"
@@ -32,14 +35,32 @@ type HTTPProxyRuntime interface {
 	UseEnvironment()
 }
 
+type HTTPProxyHealthReader interface {
+	ProxyHealth() map[string]domain.HTTPProxyHealth
+}
+
+type HTTPProxySettingsUpdate struct {
+	Enabled   bool
+	ProxyURLs []string
+	// Nil retains all saved entries; an explicit empty list retains none.
+	RetainProxyIDs []string
+}
+
+type HTTPProxyEntryView struct {
+	ID      string
+	Address string
+	Health  domain.HTTPProxyHealth
+}
+
 type HTTPProxySettingsView struct {
-	Enabled      bool
-	Configured   bool
-	ProxyAddress string
-	UpdatedAt    *time.Time
+	Enabled    bool
+	Configured bool
+	Proxies    []HTTPProxyEntryView
+	UpdatedAt  *time.Time
 }
 
 type HTTPProxySettingsService struct {
+	mu         sync.Mutex
 	store      domain.HTTPProxySettingsRepository
 	authorizer HTTPProxySettingsAuthorizer
 	codec      HTTPProxySecretCodec
@@ -62,6 +83,8 @@ func NewHTTPProxySettingsService(
 // requests are started. An absent row preserves the process environment's
 // existing HTTP_PROXY/HTTPS_PROXY behavior.
 func (service *HTTPProxySettingsService) Initialize(ctx context.Context) error {
+	service.mu.Lock()
+	defer service.mu.Unlock()
 	settings, err := service.store.GetHTTPProxySettings(ctx)
 	if err != nil {
 		return fmt.Errorf("load system HTTP proxy settings: %w", err)
@@ -87,6 +110,8 @@ func (service *HTTPProxySettingsService) Initialize(ctx context.Context) error {
 }
 
 func (service *HTTPProxySettingsService) Get(ctx context.Context, userID int) (HTTPProxySettingsView, error) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
 	if err := service.authorize(ctx, userID); err != nil {
 		return HTTPProxySettingsView{}, err
 	}
@@ -97,65 +122,86 @@ func (service *HTTPProxySettingsService) Get(ctx context.Context, userID int) (H
 	return service.view(settings)
 }
 
-func (service *HTTPProxySettingsService) Update(ctx context.Context, userID int, enabled bool, rawProxyURL string) (HTTPProxySettingsView, error) {
+func (service *HTTPProxySettingsService) Update(ctx context.Context, userID int, input HTTPProxySettingsUpdate) (HTTPProxySettingsView, error) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
 	if err := service.authorize(ctx, userID); err != nil {
 		return HTTPProxySettingsView{}, err
 	}
-	rawProxyURL = strings.TrimSpace(rawProxyURL)
 	settings, err := service.store.GetHTTPProxySettings(ctx)
 	if err != nil {
 		return HTTPProxySettingsView{}, fmt.Errorf("read current system HTTP proxy settings: %w", err)
 	}
-	var normalizedURL string
-	var encryptedURL []byte
-	if rawProxyURL != "" {
-		normalizedURL, err = domain.NormalizeHTTPProxyURL(rawProxyURL)
-		if err != nil {
-			return HTTPProxySettingsView{}, ErrHTTPProxyInvalidInput
-		}
-		encryptedURL, err = service.codec.Seal(httpProxyCredentialScope, normalizedURL)
-		if err != nil {
-			return HTTPProxySettingsView{}, fmt.Errorf("encrypt system HTTP proxy settings: %w", err)
-		}
-	} else if settings != nil && len(settings.EncryptedProxyURL) > 0 {
-		normalizedURL, err = service.codec.Open(httpProxyCredentialScope, settings.EncryptedProxyURL)
-		if err != nil {
-			return HTTPProxySettingsView{}, fmt.Errorf("decrypt saved system HTTP proxy settings: %w", err)
-		}
-		if _, err = domain.NormalizeHTTPProxyURL(normalizedURL); err != nil {
-			return HTTPProxySettingsView{}, fmt.Errorf("saved system HTTP proxy settings are invalid: %w", err)
-		}
-		encryptedURL = append([]byte(nil), settings.EncryptedProxyURL...)
+	previous, err := service.savedURLs(settings)
+	if err != nil {
+		return HTTPProxySettingsView{}, err
 	}
-	if enabled && normalizedURL == "" {
+	retained := map[string]bool{}
+	if input.RetainProxyIDs == nil {
+		for _, value := range previous {
+			retained[proxyEntryID(value)] = true
+		}
+	} else {
+		available := map[string]bool{}
+		for _, value := range previous {
+			available[proxyEntryID(value)] = true
+		}
+		for _, id := range input.RetainProxyIDs {
+			if !available[id] {
+				return HTTPProxySettingsView{}, fmt.Errorf("%w: saved proxy entry no longer exists; refresh settings", ErrHTTPProxyInvalidInput)
+			}
+			retained[id] = true
+		}
+	}
+	urls := []string{}
+	for _, value := range previous {
+		if retained[proxyEntryID(value)] {
+			urls = append(urls, value)
+		}
+	}
+	for index, raw := range input.ProxyURLs {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		normalized, normalizeErr := domain.NormalizeHTTPProxyURL(raw)
+		if normalizeErr != nil {
+			return HTTPProxySettingsView{}, fmt.Errorf("%w: proxy line %d must be a valid HTTP or HTTPS proxy URL", ErrHTTPProxyInvalidInput, index+1)
+		}
+		urls = append(urls, normalized)
+	}
+	urls = uniqueProxyURLs(urls)
+	if input.Enabled && len(urls) == 0 {
 		return HTTPProxySettingsView{}, ErrHTTPProxyURLRequired
 	}
-	if err := service.runtime.Set(enabled, normalizedURL); err != nil {
-		return HTTPProxySettingsView{}, ErrHTTPProxyInvalidInput
+	var encrypted []byte
+	if len(urls) > 0 {
+		encrypted, err = service.codec.Seal(httpProxyCredentialScope, strings.Join(urls, "\n"))
+		if err != nil {
+			return HTTPProxySettingsView{}, fmt.Errorf("encrypt HTTP proxy pool: %w", err)
+		}
 	}
-	updated := domain.HTTPProxySettings{Enabled: enabled, EncryptedProxyURL: encryptedURL}
+	if err := service.runtime.Set(input.Enabled, strings.Join(urls, "\n")); err != nil {
+		return HTTPProxySettingsView{}, fmt.Errorf("apply HTTP proxy pool: %w", err)
+	}
+	updated := domain.HTTPProxySettings{Enabled: input.Enabled, EncryptedProxyURL: encrypted}
 	if err := service.store.SaveHTTPProxySettings(ctx, updated, userID); err != nil {
-		// The runtime policy follows the durable setting; restore the previous
-		// state if persistence fails.
 		if settings == nil {
 			service.runtime.UseEnvironment()
 		} else {
-			previousURL := ""
-			if len(settings.EncryptedProxyURL) > 0 {
-				previousURL, _ = service.codec.Open(httpProxyCredentialScope, settings.EncryptedProxyURL)
-			}
-			_ = service.runtime.Set(settings.Enabled, previousURL)
+			_ = service.runtime.Set(settings.Enabled, strings.Join(previous, "\n"))
 		}
-		return HTTPProxySettingsView{}, fmt.Errorf("save system HTTP proxy settings: %w", err)
+		return HTTPProxySettingsView{}, fmt.Errorf("save HTTP proxy pool: %w", err)
 	}
 	saved, err := service.store.GetHTTPProxySettings(ctx)
 	if err != nil {
-		return HTTPProxySettingsView{}, fmt.Errorf("read saved system HTTP proxy settings: %w", err)
+		return HTTPProxySettingsView{}, fmt.Errorf("read saved HTTP proxy pool: %w", err)
 	}
 	return service.view(saved)
 }
 
 func (service *HTTPProxySettingsService) Clear(ctx context.Context, userID int) (HTTPProxySettingsView, error) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
 	if err := service.authorize(ctx, userID); err != nil {
 		return HTTPProxySettingsView{}, err
 	}
@@ -174,25 +220,77 @@ func (service *HTTPProxySettingsService) Clear(ctx context.Context, userID int) 
 }
 
 func (service *HTTPProxySettingsService) view(settings *domain.HTTPProxySettings) (HTTPProxySettingsView, error) {
+	view := HTTPProxySettingsView{Proxies: []HTTPProxyEntryView{}}
 	if settings == nil {
-		return HTTPProxySettingsView{}, nil
+		return view, nil
 	}
-	view := HTTPProxySettingsView{Enabled: settings.Enabled, Configured: len(settings.EncryptedProxyURL) > 0}
+	view.Enabled = settings.Enabled
 	if !settings.UpdatedAt.IsZero() {
-		updatedAt := settings.UpdatedAt.UTC()
-		view.UpdatedAt = &updatedAt
+		updated := settings.UpdatedAt.UTC()
+		view.UpdatedAt = &updated
 	}
-	if view.Configured {
-		proxyURL, err := service.codec.Open(httpProxyCredentialScope, settings.EncryptedProxyURL)
-		if err != nil {
-			return HTTPProxySettingsView{}, fmt.Errorf("decrypt system HTTP proxy settings: %w", err)
+	urls, err := service.savedURLs(settings)
+	if err != nil {
+		return HTTPProxySettingsView{}, err
+	}
+	view.Configured = len(urls) > 0
+	health := map[string]domain.HTTPProxyHealth{}
+	if reader, ok := service.runtime.(HTTPProxyHealthReader); ok {
+		health = reader.ProxyHealth()
+	}
+	for _, raw := range urls {
+		status, found := health[raw]
+		if !found {
+			status.State = "unmeasured"
 		}
-		if _, err := domain.NormalizeHTTPProxyURL(proxyURL); err != nil {
-			return HTTPProxySettingsView{}, fmt.Errorf("saved system HTTP proxy settings are invalid: %w", err)
+		if !settings.Enabled {
+			status.State = "disabled"
 		}
-		view.ProxyAddress = domain.SafeHTTPProxyAddress(proxyURL)
+		view.Proxies = append(view.Proxies, HTTPProxyEntryView{ID: proxyEntryID(raw), Address: domain.SafeHTTPProxyAddress(raw), Health: status})
 	}
 	return view, nil
+}
+
+// The existing encrypted text column now stores a newline-delimited pool.
+// An existing single URL is already a valid one-entry pool; no credential
+// migration, plaintext backfill or destructive schema change is necessary.
+func (service *HTTPProxySettingsService) savedURLs(settings *domain.HTTPProxySettings) ([]string, error) {
+	if settings == nil || len(settings.EncryptedProxyURL) == 0 {
+		return nil, nil
+	}
+	plain, err := service.codec.Open(httpProxyCredentialScope, settings.EncryptedProxyURL)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt saved HTTP proxy pool: %w", err)
+	}
+	urls := []string{}
+	for _, raw := range strings.Split(plain, "\n") {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		normalized, err := domain.NormalizeHTTPProxyURL(raw)
+		if err != nil {
+			return nil, fmt.Errorf("saved HTTP proxy pool is invalid")
+		}
+		urls = append(urls, normalized)
+	}
+	return uniqueProxyURLs(urls), nil
+}
+
+func uniqueProxyURLs(values []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, value := range values {
+		if !seen[value] {
+			seen[value] = true
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+func proxyEntryID(raw string) string {
+	digest := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(digest[:])
 }
 
 func (service *HTTPProxySettingsService) authorize(ctx context.Context, userID int) error {

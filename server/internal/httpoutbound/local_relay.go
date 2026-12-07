@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
+	"github.com/yyhuni/lunafox/engine-go/httpclient"
 	socks "golang.org/x/net/proxy"
 	"io"
 	"net"
@@ -23,29 +24,41 @@ import (
 type LocalRelay struct {
 	server    *http.Server
 	listener  net.Listener
-	transport *http.Transport
+	transport http.RoundTripper
 	url       string
 	mu        sync.Mutex
 	tunnels   map[net.Conn]struct{}
 	proxy     func(*http.Request) (*url.URL, error)
 	caBundle  string
+	dial      func(context.Context, string, *url.URL) (net.Conn, error)
+	cancel    context.CancelFunc
 }
 
 func NewLocalRelay(ctx context.Context, fallback ...string) (*LocalRelay, error) {
+	resolve := DefaultProxyController.Proxy
+	if len(fallback) > 0 && fallback[0] != "" {
+		resolve = DefaultProxyController.WithProfileProxy(fallback[0])
+	}
+	resolve = RecordingProxy(ctx, resolve)
+	transport := httpclient.CloneDefaultTransport()
+	transport.Proxy = resolve
+	relay, err := newLocalRelay(ctx, resolve, httpclient.WithBrowserHeaders(transport), dialTunnel)
+	if err != nil {
+		return nil, err
+	}
+	relay.caBundle = RecordingCABundle(ctx)
+	return relay, nil
+}
+
+func newLocalRelay(ctx context.Context, resolve func(*http.Request) (*url.URL, error), transport http.RoundTripper, dial func(context.Context, string, *url.URL) (net.Conn, error)) (*LocalRelay, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
 	token := uuid.NewString()
-	relay := &LocalRelay{listener: listener, tunnels: map[net.Conn]struct{}{}, proxy: DefaultProxyController.Proxy}
-	if len(fallback) > 0 && fallback[0] != "" {
-		relay.proxy = DefaultProxyController.WithProfileProxy(fallback[0])
-	}
-	relay.proxy = RecordingProxy(ctx, relay.proxy)
-	relay.caBundle = RecordingCABundle(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	relay := &LocalRelay{listener: listener, tunnels: map[net.Conn]struct{}{}, proxy: resolve, transport: transport, dial: dial, cancel: cancel}
 	relay.url = "http://" + token + ":x@" + listener.Addr().String()
-	relay.transport = http.DefaultTransport.(*http.Transport).Clone()
-	relay.transport.Proxy = relay.proxy
 	relay.server = &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		expected := "Basic " + base64.StdEncoding.EncodeToString([]byte(token+":x"))
 		if r.Header.Get("Proxy-Authorization") != expected {
@@ -61,19 +74,26 @@ func NewLocalRelay(ctx context.Context, fallback ...string) (*LocalRelay, error)
 		out.RequestURI = ""
 		out.Header.Del("Proxy-Authorization")
 		out.Header.Del("Proxy-Connection")
+		stripHopHeaders(out.Header)
 		response, err := relay.transport.RoundTrip(out)
 		if err != nil {
 			http.Error(w, "HTTP 请求失败", 502)
 			return
 		}
 		defer response.Body.Close()
+		stripHopHeaders(response.Header)
 		for key, values := range response.Header {
 			for _, value := range values {
 				w.Header().Add(key, value)
 			}
 		}
 		w.WriteHeader(response.StatusCode)
-		_, _ = io.Copy(w, response.Body)
+		if response.ContentLength < 0 || strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
+			_ = http.NewResponseController(w).Flush()
+			_, _ = io.Copy(relayStreamWriter{w}, response.Body)
+		} else {
+			_, _ = io.Copy(w, response.Body)
+		}
 	})}
 	go func() { _ = relay.server.Serve(listener) }()
 	go func() { <-ctx.Done(); relay.Close() }()
@@ -95,8 +115,11 @@ func (r *LocalRelay) Environment() []string {
 	return out
 }
 func (r *LocalRelay) Close() {
+	r.cancel()
 	_ = r.server.Close()
-	r.transport.CloseIdleConnections()
+	if closer, ok := r.transport.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for conn := range r.tunnels {
@@ -116,7 +139,7 @@ func (r *LocalRelay) connect(w http.ResponseWriter, request *http.Request) {
 		http.Error(w, "代理配置不可用", 502)
 		return
 	}
-	conn, err := dialTunnel(ctx, target, upstream)
+	conn, err := r.dial(ctx, target, upstream)
 	if err != nil {
 		http.Error(w, "连接失败", 502)
 		return
@@ -187,7 +210,13 @@ func dialTunnel(ctx context.Context, target string, proxyURL *url.URL) (net.Conn
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancel()
 	connect := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: target}, Host: target, Header: make(http.Header)}
+	connect.Header.Set("User-Agent", httpclient.RandomUserAgent())
 	if proxyURL.User != nil {
 		password, _ := proxyURL.User.Password()
 		connect.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(proxyURL.User.Username()+":"+password)))
@@ -216,3 +245,24 @@ type bufferedTunnel struct {
 }
 
 func (c *bufferedTunnel) Read(value []byte) (int, error) { return c.reader.Read(value) }
+
+func stripHopHeaders(header http.Header) {
+	for _, line := range header.Values("Connection") {
+		for _, name := range strings.Split(line, ",") {
+			header.Del(strings.TrimSpace(name))
+		}
+	}
+	for _, name := range []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"} {
+		header.Del(name)
+	}
+}
+
+type relayStreamWriter struct{ http.ResponseWriter }
+
+func (w relayStreamWriter) Write(data []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(data)
+	if err == nil {
+		err = http.NewResponseController(w.ResponseWriter).Flush()
+	}
+	return n, err
+}

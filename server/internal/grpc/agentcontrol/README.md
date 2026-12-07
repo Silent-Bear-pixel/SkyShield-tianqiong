@@ -36,6 +36,15 @@ The default topology has one internal Server gRPC listener on `SERVER_GRPC_PORT`
 does not add a proxy listener, mutual TLS, a proxy principal, or an internal
 certificate authority.
 
+After each Server startup, the Agent monitor allows one heartbeat timeout
+(`DefaultSessionHeartbeatTimeout`, currently 120 seconds) for agents to reconnect
+before checking persisted heartbeats for offline recovery. Server downtime must
+not immediately turn an old heartbeat into an offline notification or failed
+execution leases. Terminal-task reconciliation and superseded-session recovery
+continue during this startup window. Once it expires, the monitor queries current
+heartbeats and uses its normal timeout and interval; agents that remain stale
+still transition offline and produce the usual notification.
+
 ## Agent Runtime Transport Topology
 
 Server keeps the existing single gRPC server and listener. The control-plane,

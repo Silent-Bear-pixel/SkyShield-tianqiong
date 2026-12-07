@@ -9,7 +9,6 @@ import (
 	"io"
 	"regexp"
 	"strings"
-	"sync"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	bundlepb "github.com/sigstore/protobuf-specs/gen/pb-go/bundle/v1"
@@ -46,9 +45,6 @@ type KeylessPolicy struct {
 type KeylessVerifier struct {
 	policy      KeylessPolicy
 	trustedRoot root.TrustedMaterial
-	mu          sync.Mutex
-	loadRoot    func(context.Context) (root.TrustedMaterial, error)
-	loading     *trustedRootLoad
 }
 
 // DigestReferenceSignatureTransportVerifier verifies an immutable identity
@@ -59,9 +55,20 @@ type DigestReferenceSignatureTransportVerifier interface {
 }
 
 func NewKeylessVerifier(policy KeylessPolicy, trustedRoot root.TrustedMaterial) (*KeylessVerifier, error) {
-	policy, err := normalizeKeylessPolicy(policy)
-	if err != nil {
-		return nil, err
+	policy.Repository = strings.TrimSpace(policy.Repository)
+	policy.Workflow = strings.TrimSpace(policy.Workflow)
+	policy.RefPattern = strings.TrimSpace(policy.RefPattern)
+	if !regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(policy.Repository) {
+		return nil, fmt.Errorf("sigstore repository policy is invalid")
+	}
+	if !strings.HasPrefix(policy.Workflow, ".github/workflows/") || !strings.HasSuffix(policy.Workflow, ".yml") {
+		return nil, fmt.Errorf("sigstore workflow policy must name a .github/workflows/*.yml file")
+	}
+	if policy.RefPattern == "" {
+		policy.RefPattern = "refs/tags/*"
+	}
+	if policy.RefPattern != "refs/tags/*" && policy.RefPattern != "refs/heads/main" {
+		return nil, fmt.Errorf("sigstore ref policy must be refs/tags/* or refs/heads/main")
 	}
 	if trustedRoot == nil {
 		return nil, fmt.Errorf("sigstore trusted root is required")
@@ -69,34 +76,15 @@ func NewKeylessVerifier(policy KeylessPolicy, trustedRoot root.TrustedMaterial) 
 	return &KeylessVerifier{policy: policy, trustedRoot: trustedRoot}, nil
 }
 
-func normalizeKeylessPolicy(policy KeylessPolicy) (KeylessPolicy, error) {
-	policy.Repository = strings.TrimSpace(policy.Repository)
-	policy.Workflow = strings.TrimSpace(policy.Workflow)
-	policy.RefPattern = strings.TrimSpace(policy.RefPattern)
-	if !regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(policy.Repository) {
-		return policy, fmt.Errorf("sigstore repository policy is invalid")
-	}
-	if !strings.HasPrefix(policy.Workflow, ".github/workflows/") || !strings.HasSuffix(policy.Workflow, ".yml") {
-		return policy, fmt.Errorf("sigstore workflow policy must name a .github/workflows/*.yml file")
-	}
-	if policy.RefPattern == "" {
-		policy.RefPattern = "refs/tags/*"
-	}
-	if policy.RefPattern != "refs/tags/*" && policy.RefPattern != "refs/heads/main" {
-		return policy, fmt.Errorf("sigstore ref policy must be refs/tags/* or refs/heads/main")
-	}
-	return policy, nil
-}
-
-// NewProductionKeylessVerifier validates policy without network access. Trust
-// material is loaded on the first verification, so starting services that use
-// already-installed artifacts does not require a reachable TUF service.
+// NewProductionKeylessVerifier obtains Sigstore's current trusted root before
+// installation. The pinned GitHub issuer/repository/workflow policy remains
+// the first-party trust boundary; no long-lived signing key is loaded.
 func NewProductionKeylessVerifier(policy KeylessPolicy) (*KeylessVerifier, error) {
-	policy, err := normalizeKeylessPolicy(policy)
+	trustedRoot, err := root.FetchTrustedRoot()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load Sigstore trusted root: %w", err)
 	}
-	return &KeylessVerifier{policy: policy, loadRoot: fetchProductionTrustedRoot}, nil
+	return NewKeylessVerifier(policy, trustedRoot)
 }
 
 // MissingBundleError reports an empty signature referrer listing. Publication
@@ -131,14 +119,11 @@ func transportError(err error) error {
 }
 
 func (verifier *KeylessVerifier) Verify(ctx context.Context, reference ociartifact.DigestReference, descriptor ocispec.Descriptor) error {
-	if verifier == nil {
+	if verifier == nil || verifier.trustedRoot == nil {
 		return fmt.Errorf("sigstore verifier is required")
 	}
 	if descriptor.Digest.String() != reference.Digest {
 		return fmt.Errorf("signed OCI descriptor digest mismatch: got %q, want %q", descriptor.Digest, reference.Digest)
-	}
-	if _, err := verifier.trustMaterial(ctx); err != nil {
-		return err
 	}
 	repository, err := remote.NewRepository(reference.Registry + "/" + reference.Repository)
 	if err != nil {
@@ -206,15 +191,12 @@ func (verifier *KeylessVerifier) verifyReferenceWithTransport(
 	transportReference ociartifact.DigestReference,
 	forceReferrersAPI bool,
 ) error {
-	if verifier == nil {
+	if verifier == nil || verifier.trustedRoot == nil {
 		return fmt.Errorf("sigstore verifier is required")
 	}
 	repository, err := newSignatureRepository(transportReference, forceReferrersAPI)
 	if err != nil {
 		return fmt.Errorf("create signature OCI repository client: %w", err)
-	}
-	if _, err := verifier.trustMaterial(ctx); err != nil {
-		return err
 	}
 	descriptor, err := repository.Resolve(ctx, transportReference.Digest)
 	if err != nil {
@@ -317,11 +299,7 @@ func (verifier *KeylessVerifier) verifyBundleReferrer(ctx context.Context, repos
 	if err != nil {
 		return err
 	}
-	material, err := verifier.trustMaterial(ctx)
-	if err != nil {
-		return err
-	}
-	signedEntityVerifier, err := verify.NewVerifier(material, verify.WithTransparencyLog(1), verify.WithObserverTimestamps(1), verify.WithSignedCertificateTimestamps(1))
+	signedEntityVerifier, err := verify.NewVerifier(verifier.trustedRoot, verify.WithTransparencyLog(1), verify.WithObserverTimestamps(1), verify.WithSignedCertificateTimestamps(1))
 	if err != nil {
 		return err
 	}

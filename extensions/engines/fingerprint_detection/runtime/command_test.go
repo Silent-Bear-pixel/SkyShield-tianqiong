@@ -2,6 +2,7 @@ package fingerprintdetectionruntime
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +14,10 @@ func TestBuildObserverWardCommandUsesClosedHTTPJSONSurface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"-l", "/workspace/candidates.txt", "-p", "/run/lunafox/resources/platform/fingerprintLibraryFingerPrintHub/fingerprinthub_web.json", "--mode", "http", "--timeout", "10", "--thread", "25", "--format", "json", "--silent", "--no-color"}
+	want := []string{"-l", "/workspace/candidates.txt", "-p", "/run/lunafox/resources/platform/fingerprintLibraryFingerPrintHub/fingerprinthub_web.json", "--mode", "http", "--ua", command.Args[7], "--timeout", "10", "--thread", "25", "--format", "json", "--silent", "--no-color"}
+	if !strings.HasPrefix(command.Args[7], "Mozilla/5.0") {
+		t.Fatal("missing browser UA")
+	}
 	if !reflect.DeepEqual(command.Args, want) {
 		t.Fatalf("args = %#v, want %#v", command.Args, want)
 	}

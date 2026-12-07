@@ -63,14 +63,6 @@ func (c *TaskController) Notify() {
 func (c *TaskController) Cancel(id int64) {
 	c.cancel(id, agent.AbortPausedByUser)
 }
-
-func (c *TaskController) HasActiveExecution(id int64) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_, task := c.active[id]
-	_, chat := c.activeChats[id]
-	return task || chat
-}
 func (c *TaskController) CancelBySchedule(id int64) {
 	c.cancel(id, agent.AbortPausedBySchedule)
 }
@@ -204,7 +196,8 @@ func (c *TaskController) executeMainChat(chatCtx context.Context, task *Task, ru
 		target = *task.TargetID
 	}
 	return runtime.ChatIndependent(runCtx, airuntime.TaskExecution{
-		ID: task.ID, ExplorationID: task.ExplorationID, TenantID: task.TenantID, UserID: task.OwnerUserID,
+		WorkbenchKind: task.WorkbenchKind,
+		ID:            task.ID, ExplorationID: task.ExplorationID, TenantID: task.TenantID, UserID: task.OwnerUserID,
 		RunID: run, ExecutionMode: "main_chat", Goal: task.Goal, Description: task.Description, TargetID: target,
 		WorkerCount: task.WorkerCount, MaxTurns: task.MaxTurns, PlanHeartbeatSeconds: task.PlanHeartbeatSeconds, CoverageEnabled: &task.CoverageEnabled,
 	}, provider, model, message)
@@ -256,7 +249,8 @@ func (c *TaskController) chatActiveTask(ctx context.Context, user int, id int64,
 		deadline = *task.DeadlineAt
 	}
 	return runtime.ChatTask(ctx, airuntime.TaskExecution{
-		ID: task.ID, ExplorationID: task.ExplorationID, TenantID: task.TenantID, UserID: task.OwnerUserID,
+		WorkbenchKind: task.WorkbenchKind,
+		ID:            task.ID, ExplorationID: task.ExplorationID, TenantID: task.TenantID, UserID: task.OwnerUserID,
 		RunID: task.ActiveRun, Goal: task.Goal, Description: task.Description, TargetID: target,
 		WorkerCount: task.WorkerCount, MaxTurns: task.MaxTurns, Deadline: deadline, PlanHeartbeatSeconds: task.PlanHeartbeatSeconds, CoverageEnabled: &task.CoverageEnabled,
 	}, message)
@@ -378,7 +372,7 @@ func (c *TaskController) execute(ctx context.Context, cancel context.CancelCause
 			}
 		}
 	}()
-	status, reason := "failed", "AI 任务启动失败"
+	status, reason := "paused", "AI 任务启动失败，已暂停，可恢复后重试"
 	defer func() {
 		cancel(nil)
 		<-heartbeatDone
@@ -424,7 +418,8 @@ func (c *TaskController) execute(ctx context.Context, cancel context.CancelCause
 		deadline = *task.DeadlineAt
 	}
 	outcome, err := c.runtime.RunTask(ctx, airuntime.TaskExecution{ID: task.ID, ExplorationID: task.ExplorationID, TenantID: task.TenantID, UserID: task.OwnerUserID,
-		RunID: task.ActiveRun, Goal: task.Goal, Description: task.Description, TargetID: target, WorkerCount: task.WorkerCount, WorkerProfiles: slots, MaxTurns: task.MaxTurns, Deadline: deadline, PlanHeartbeatSeconds: task.PlanHeartbeatSeconds, Bootstrap: bootstrap, CoverageEnabled: &task.CoverageEnabled}, provider, model)
+		WorkbenchKind: task.WorkbenchKind,
+		RunID:         task.ActiveRun, Goal: task.Goal, Description: task.Description, TargetID: target, WorkerCount: task.WorkerCount, WorkerProfiles: slots, MaxTurns: task.MaxTurns, Deadline: deadline, PlanHeartbeatSeconds: task.PlanHeartbeatSeconds, Bootstrap: bootstrap, CoverageEnabled: &task.CoverageEnabled}, provider, model)
 	if err != nil && ctx.Err() != nil {
 		status, reason = "paused", "任务执行已中断，可恢复后继续。"
 		return
@@ -432,10 +427,15 @@ func (c *TaskController) execute(ctx context.Context, cancel context.CancelCause
 	if outcome.Status != "" {
 		status, reason = outcome.Status, outcome.Reason
 	}
+	// Operational failures retain a resumable task. Legacy runtime adapters may
+	// still use failed; keep that value out of the persisted execution outcome.
+	if status == "failed" {
+		status = "paused"
+	}
 	if err != nil {
 		pkg.Warn("AI task runtime failed", zap.Int64("ai.task_id", task.ID))
 		if reason == "" {
-			reason = "AI 运行时调用失败"
+			reason = "AI 运行时调用失败，已暂停，可恢复后重试"
 		}
 	}
 }

@@ -17,6 +17,7 @@ export const overviewRefreshQueryKeys = [
   scanKeys.statistics(),
   databaseHealthKeys.current(),
   vulnerabilityKeys.stats(),
+  vulnerabilityKeys.filterOptions("global", undefined, "severity"),
 ] as const
 
 export const overviewRefreshTokenQueryKeys = [aiUsageKeys.all, aiModelOptionKeys.all] as const

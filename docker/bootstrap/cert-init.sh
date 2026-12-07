@@ -14,8 +14,10 @@ certificate_directory="${LUNAFOX_CERTIFICATE_DIRECTORY:-/etc/nginx/ssl}"
 mkdir -p "$certificate_directory"
 cd "$certificate_directory"
 san="DNS:$PUBLIC_HOST"
+name_check=-verify_hostname
 if [[ "$PUBLIC_HOST" == *:* || "$PUBLIC_HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 	san="IP:$PUBLIC_HOST"
+	name_check=-verify_ip
 fi
 if [[ -e fullchain.pem || -e privkey.pem || -L fullchain.pem || -L privkey.pem ]]; then
 	[[ -f fullchain.pem && ! -L fullchain.pem && -f privkey.pem && ! -L privkey.pem ]] || {
@@ -35,20 +37,15 @@ if [[ -e fullchain.pem || -e privkey.pem || -L fullchain.pem || -L privkey.pem ]
 		exit 1
 	}
 	openssl x509 -in fullchain.pem -noout -checkend 0
-	openssl x509 -in fullchain.pem -noout -text | awk -v expected="$san" '
-		/X509v3 Subject Alternative Name:/ {
-			getline
-			n = split($0, entries, ",")
-			for (i = 1; i <= n; i++) {
-				gsub(/^[[:space:]]+|[[:space:]]+$/, "", entries[i])
-				if (entries[i] == expected) found = 1
-			}
-		}
+	# OpenSSL renders IP SANs as "IP Address:" and expands IPv6 addresses.
+	# Let its hostname verifier compare addresses instead of matching text.
+	if ! openssl x509 -in fullchain.pem -noout -ext subjectAltName | awk '
+		/X509v3 Subject Alternative Name:/ { found = 1 }
 		END { exit !found }
-	' || {
+	' || ! openssl verify -partial_chain -trusted fullchain.pem "$name_check" "$PUBLIC_HOST" fullchain.pem; then
 		echo 'Certificate SAN does not match PUBLIC_HOST' >&2
 		exit 1
-	}
+	fi
 	cert_key=$(openssl x509 -in fullchain.pem -pubkey -noout)
 	private_key=$(openssl pkey -in privkey.pem -pubout)
 	[[ "$cert_key" == "$private_key" ]] || {

@@ -1,6 +1,7 @@
 package localagent
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ func TestLocalEngineUsesCurrentProxyPolicy(t *testing.T) {
 	}
 	defer os.RemoveAll(root)
 	controller := httpoutbound.NewProxyController()
+	defer controller.Close()
 	socket, err := httpoutbound.StartLocalProxySocket(filepath.Join(root, "proxy.sock"), controller)
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +36,12 @@ func TestLocalEngineUsesCurrentProxyPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !force || len(values) != 4 || values[0] != "HTTP_PROXY=http://127.0.0.1:1234" {
+	req, _ := http.NewRequest(http.MethodGet, "http://fixture.invalid/", nil)
+	selected, err := controller.Proxy(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !force || len(values) != 4 || values[0] != "HTTP_PROXY="+selected.String() {
 		t.Fatalf("enabled proxy values = %v", values)
 	}
 	if err := controller.Set(false, ""); err != nil {

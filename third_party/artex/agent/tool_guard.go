@@ -3,8 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"sync/atomic"
+	"time"
 
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
@@ -28,28 +28,40 @@ func guardPanic(item tool.CoreTool) tool.CoreTool {
 }
 
 func newToolSafeSession(ctx context.Context, options agentcore.Options) *agentcore.Session {
-	window := 256000
-	if options.Compaction != nil && options.Compaction.ContextWindow > 0 {
-		window = options.Compaction.ContextWindow
+	if options.ToolResultBudget == nil {
+		window, reply := 32000, options.MaxTokens
+		if options.Compaction != nil && options.Compaction.ContextWindow > 0 {
+			window = options.Compaction.ContextWindow
+		}
+		provider, adaptive := options.Provider.(contextWindowProvider)
+		options.ToolResultBudget = func() (int, int) {
+			current := window
+			if adaptive {
+				if resolved := provider.ContextWindowTokens(); resolved > 0 {
+					current = resolved
+				}
+			}
+			reserve := reply
+			if reserve <= 0 {
+				// Match the host's automatic output reservation, independently of
+				// how much input a tool is allowed to return.
+				reserve = min(8192, current/4)
+			}
+			return current, reserve
+		}
 	}
-	windowFn := func() int { return window }
-	if provider, ok := options.Provider.(contextWindowProvider); ok {
-		windowFn = provider.ContextWindowTokens
-	} else if manager, ok := options.Compactor.(contextWindowProvider); ok {
-		windowFn = manager.ContextWindowTokens
+	if deadline := RunDeadline(ctx); !deadline.IsZero() {
+		// Zero means unlimited to the harness. An expired budget must instead
+		// enter settlement immediately, including after slow tool discovery.
+		remaining := max(time.Until(deadline), time.Nanosecond)
+		if options.MaxDuration <= 0 || remaining < options.MaxDuration {
+			options.MaxDuration = remaining
+		}
 	}
 	if provider, ok := options.Provider.(contextWindowProvider); ok && options.Compactor == nil && options.Compaction != nil {
 		options.Compactor = &adaptiveCompactor{config: *options.Compaction, window: provider.ContextWindowTokens,
 			summarize: compaction.ProviderSummarizer(options.Provider, options.MaxTokens, options.NonStreaming)}
 		options.Compaction = nil
-	}
-	if options.Compactor == nil && options.Compaction != nil {
-		options.Compactor = compaction.New(*options.Compaction, compaction.ProviderSummarizer(options.Provider, options.MaxTokens, options.NonStreaming))
-		options.Compaction = nil
-	}
-	if options.Compactor != nil && filepath.IsAbs(options.WorkingDir) {
-		options.Compactor = &contextBudgetCompactor{Compactor: options.Compactor, window: windowFn,
-			directory: filepath.Join(options.WorkingDir, ".context"), warn: options.OnWarn}
 	}
 	if policy, ok := ctx.Value(hostPolicyKey{}).(HostPolicy); ok && policy.ExternalBackgroundTasks {
 		options.DisableBackgroundTasks = true

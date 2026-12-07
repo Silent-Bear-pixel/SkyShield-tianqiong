@@ -41,7 +41,12 @@ func (s *TaskStore) ListTaskPage(ctx context.Context, user int, before int64, fi
 	tx := s.db.WithContext(ctx)
 	var query strings.Builder
 	query.WriteString(`SELECT ` + taskColumns + taskOwnerJoin + ` WHERE ` + taskOwnerWhere)
-	args := []any{assets.DefaultTenantID, user}
+	kind := filter.WorkbenchKind
+	if kind == "" {
+		kind = "asm"
+	}
+	query.WriteString(` AND t.workbench_kind=?`)
+	args := []any{assets.DefaultTenantID, user, kind}
 	if filter.Query != "" {
 		query.WriteString(` AND (strpos(lower(t.name),lower(?))>0 OR strpos(lower(t.goal),lower(?))>0 OR strpos(lower(t.description),lower(?))>0 OR strpos(lower(t.remark),lower(?))>0 OR EXISTS(SELECT 1 FROM ai_task_category c WHERE c.id=t.category_id AND strpos(lower(c.name),lower(?))>0))`)
 		args = append(args, filter.Query, filter.Query, filter.Query, filter.Query, filter.Query)
@@ -60,7 +65,7 @@ func (s *TaskStore) ListTaskPage(ctx context.Context, user int, before int64, fi
 	}
 	if before > 0 {
 		var pinned *time.Time
-		err := tx.Raw(`SELECT t.pinned_at`+taskOwnerJoin+` WHERE `+taskOwnerWhere+` AND t.id=?`, assets.DefaultTenantID, user, before).Row().Scan(&pinned)
+		err := tx.Raw(`SELECT t.pinned_at`+taskOwnerJoin+` WHERE `+taskOwnerWhere+` AND t.id=? AND t.workbench_kind=?`, assets.DefaultTenantID, user, before, kind).Row().Scan(&pinned)
 		if errors.Is(err, sql.ErrNoRows) {
 			return []aiapp.Task{}, nil
 		}

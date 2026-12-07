@@ -17,7 +17,12 @@ function sortAssets(a: CoverageNode, b: CoverageNode): number {
 
 // Edges point from a child to its parent. Fold each parent's children by kind,
 // without hiding a shared child that is already visible through another parent.
-export function coverageVisible(graph: CoverageGraph, expanded: ReadonlyMap<string, number>, collapsed: ReadonlySet<string> = new Set()) {
+export function coverageVisible(
+  graph: CoverageGraph,
+  expanded: ReadonlyMap<string, number>,
+  collapsed: ReadonlySet<string> = new Set(),
+  { pageSize = COVERAGE_FOLD_LIMIT, showCollapsedGroups = true } = {},
+) {
   const byKey = new Map(graph.nodes.map(node => [node.key, node]))
   const children = new Map<string, string[]>()
   const hasParent = new Set<string>()
@@ -77,6 +82,7 @@ export function coverageVisible(graph: CoverageGraph, expanded: ReadonlyMap<stri
     const queue = [root]
     for (let i = 0; i < queue.length; i++) {
       const parent = queue[i]
+      if (!showCollapsedGroups && collapsed.has(parent)) continue
       const groups = new Map<CoverageKind, CoverageNode[]>()
       for (const key of children.get(parent) ?? []) {
         const node = byKey.get(key)!
@@ -87,7 +93,7 @@ export function coverageVisible(graph: CoverageGraph, expanded: ReadonlyMap<stri
       for (const [kind, items] of groups) {
         items.sort(sortAssets)
         const groupId = JSON.stringify([parent, kind])
-        const limit = collapsed.has(parent) ? 0 : Math.max(COVERAGE_FOLD_LIMIT, expanded.get(groupId) ?? COVERAGE_FOLD_LIMIT)
+        const limit = collapsed.has(parent) ? 0 : Math.max(pageSize, expanded.get(groupId) ?? pageSize)
         const hidden: CoverageNode[] = []
         for (let at = 0; at < items.length; at++) {
           const item = items[at]

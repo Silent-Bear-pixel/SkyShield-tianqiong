@@ -21,10 +21,13 @@
   必须保持原值。映射不匹配时不得回退到原 Registry 或从 ref 推断 transport。
 - 依赖升级由 Go module 的常规安全更新流程管理；升级 ORAS 或 Cosign 时必须重新运行
   Registry pull、signature failure 与 integrity fallback 测试。
-
-第一方 Sigstore 校验器在构造时校验签名策略，在首次实际验签时通过 TUF 获取信任根。
-日常 Server 启动不依赖这次联网请求；获取失败会拒绝验签，后续安装请求可以重新尝试。
-请求遵守调用方取消和有界超时，保留原有 TUF 元数据及签名校验，不回退到失效信任根。
+- 普通 Server 的生产签名校验器延迟到安装请求实际校验时加载 Sigstore trust material，
+  启动与读取既有包不访问 TUF。并发请求共享成功的初始化；初始化失败使当前安装失败，
+  后续请求可以重试。镜像源映射、发布身份和签名校验仍由原验证器执行，不允许失败后跳过验证。
+- SkyShield 发行的 `docker.io/solder110/skyshield-engine-*` 由
+  `Vme18000yuan/SkyShield/.github/workflows/sign-release.yml@refs/heads/main`
+  的 GitHub OIDC 身份签名；上游 Engine 保持原签名身份。按原始 repository 选择固定策略，
+  镜像源不能改变该选择，两者的签名不可互换。
 
 ## Package v2 installation lane
 

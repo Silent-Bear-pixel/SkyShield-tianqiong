@@ -75,6 +75,10 @@ func AgentPromptVariables(key string) []PromptVariable {
 		items = append(items, PromptVariable{"Goal", "任务总目标", "拿下 example.com 的管理员权限", "exploration"}, PromptVariable{"AssetSummary", "资产计数/类型分布摘要（可选）", "domain:3 ip:5 site:2", "distilled"})
 	case "worker":
 		items = append(items, PromptVariable{"ProxyAddr", "记录代理地址", "127.0.0.1:8080", "runtime"}, PromptVariable{"WorkerName", "worker 自我标识（可选）", "worker-1", "runtime"})
+	case airuntime.FirmwareAgentKey:
+		items = append(items, PromptVariable{"Goal", "绑定固件镜像的静态分析目标", "完成固件安全与合规分析并生成报告", "workbench"})
+	case airuntime.CodeAuditAgentKey:
+		items = append(items, PromptVariable{"Goal", "绑定源码版本的审计目标", "完成订单服务的静态代码审计，重点检查认证授权和数据流", "workbench"})
 	case "mainagent", "assistant":
 		items = append(items, PromptVariable{"Goal", "当前任务目标", "拿下 example.com 的管理员权限", "exploration"}, PromptVariable{"AssetSummary", "开局态势摘要（可选）", "domain:3 ip:5", "distilled"}, PromptVariable{"FindingsSummary", "已确认漏洞摘要（可选）", "high:1 medium:2", "distilled"})
 	}

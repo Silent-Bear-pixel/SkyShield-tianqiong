@@ -12,8 +12,10 @@ import (
 	blacklistrouter "github.com/yyhuni/lunafox/server/internal/modules/blacklist/router"
 	catalogrouter "github.com/yyhuni/lunafox/server/internal/modules/catalog/router"
 	fingerprintrouter "github.com/yyhuni/lunafox/server/internal/modules/fingerprint/router"
+	firmwarerouter "github.com/yyhuni/lunafox/server/internal/modules/firmware/router"
 	repeaterrouter "github.com/yyhuni/lunafox/server/internal/modules/httprepeater/router"
 	identityrouter "github.com/yyhuni/lunafox/server/internal/modules/identity/router"
+	intranetrouter "github.com/yyhuni/lunafox/server/internal/modules/intranet/router"
 	loginvisualrouter "github.com/yyhuni/lunafox/server/internal/modules/loginvisual/router"
 	notificationrouter "github.com/yyhuni/lunafox/server/internal/modules/notification/router"
 	nucleipocrouter "github.com/yyhuni/lunafox/server/internal/modules/nucleipoc/router"
@@ -23,6 +25,7 @@ import (
 	spacesearchrouter "github.com/yyhuni/lunafox/server/internal/modules/spacesearch/router"
 	systemrouter "github.com/yyhuni/lunafox/server/internal/modules/system/router"
 	upgraderouter "github.com/yyhuni/lunafox/server/internal/modules/upgrade/router"
+	workbenchrouter "github.com/yyhuni/lunafox/server/internal/modules/workbench/router"
 	"github.com/yyhuni/lunafox/server/internal/productupdate"
 )
 
@@ -62,14 +65,11 @@ func registerRoutes(engine *gin.Engine, d *deps, jwtMiddleware gin.HandlerFunc) 
 	if d.infoGatherHandler != nil {
 		d.infoGatherHandler.Register(protected)
 	}
-	if d.aiStorageCleanup != nil {
-		d.aiStorageCleanup.Register(protected)
-	}
 	if d.assetMonitorHandler != nil {
 		assetmonitorrouter.RegisterRoutes(protected, d.assetMonitorHandler)
 	}
-	if d.spaceSearchHandler != nil {
-		spacesearchrouter.RegisterSpaceSearchRoutes(protected, d.spaceSearchHandler)
+	if len(d.spaceSearchHandlers) > 0 {
+		spacesearchrouter.RegisterSpaceSearchRoutes(protected, d.spaceSearchHandlers...)
 	}
 
 	identityrouter.RegisterIdentityRoutes(api, protected, d.authHandler, d.userHandler, d.orgHandler)
@@ -79,8 +79,20 @@ func registerRoutes(engine *gin.Engine, d *deps, jwtMiddleware gin.HandlerFunc) 
 	if d.aiApprovalHandler != nil {
 		aiapprovalrouter.Register(protected, d.aiApprovalHandler)
 	}
+	if d.aiResourceDeletionHandler != nil {
+		aiworkbenchrouter.RegisterAIResourceDeletionRoutes(protected, d.aiResourceDeletionHandler)
+	}
 	if d.aiWorkbenchHandler != nil {
 		aiworkbenchrouter.RegisterAIWorkbenchRoutes(protected, d.aiWorkbenchHandler)
+	}
+	if d.intranetHandler != nil {
+		intranetrouter.RegisterIntranetRoutes(protected, d.intranetHandler)
+	}
+	if d.firmwareHandler != nil {
+		firmwarerouter.RegisterFirmwareRoutes(protected, d.firmwareHandler)
+	}
+	if d.workbenchHandler != nil {
+		workbenchrouter.RegisterWorkbenchRoutes(protected, d.workbenchHandler)
 	}
 	if d.aiTaskHandler != nil {
 		aiworkbenchrouter.RegisterAITaskRoutes(protected, d.aiTaskHandler)

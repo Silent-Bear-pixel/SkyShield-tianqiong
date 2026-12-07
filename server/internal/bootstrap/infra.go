@@ -137,14 +137,7 @@ func initInfra(cfg *config.Config, migrationsFS embed.FS) *infra {
 	}
 	var operatorSignatureVerifier engineinstall.DigestReferenceSignatureVerifier
 	if !cfg.EngineInstall.DevelopmentMode {
-		operatorSignatureVerifier, err = engineinstall.NewProductionSigstoreKeylessVerifier(engineinstall.SigstoreKeylessPolicy{
-			Repository: "yyhuni/lunafox",
-			Workflow:   ".github/workflows/public-validate.yml",
-			RefPattern: "refs/heads/main",
-		})
-		if err != nil {
-			pkg.Fatal("Public Engine signature verifier configuration is invalid", zap.Error(err))
-		}
+		operatorSignatureVerifier = engineinstall.NewReleaseSignatureVerifier()
 	}
 	if operatorSignatureVerifier != nil {
 		operatorSignatureVerifier, err = engineinstall.WithSignatureRegistry(operatorSignatureVerifier, cfg.EngineInstall.Registry)
@@ -330,11 +323,13 @@ func ensureRuntimeVersionConsistency(releaseVersion, agentVersion string) error 
 	releaseVersion = versioning.Normalize(releaseVersion)
 	agentVersion = versioning.Normalize(agentVersion)
 
-	if releaseVersion == "" {
-		return fmt.Errorf("RELEASE_VERSION is required")
+	// SkyShield and the immutable upstream Agent are independently versioned.
+	// Do not relabel the closed dependency as a SkyShield product release.
+	if !versioning.IsValidSemVer(releaseVersion) {
+		return errors.New(versioning.SemVerFieldMessage("RELEASE_VERSION"))
 	}
-	if releaseVersion != agentVersion {
-		return fmt.Errorf("RELEASE_VERSION (%s) must equal AGENT_VERSION (%s)", releaseVersion, agentVersion)
+	if !versioning.IsValidSemVer(agentVersion) {
+		return errors.New(versioning.SemVerFieldMessage("AGENT_VERSION"))
 	}
 	return nil
 }

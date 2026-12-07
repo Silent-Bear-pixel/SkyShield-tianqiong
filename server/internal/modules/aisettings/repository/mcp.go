@@ -253,7 +253,7 @@ func (s *MCPStore) SeedMCPDefaults(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		for _, item := range []struct{ name, transport, command, args string }{{"browser", "stdio", "npx", `["@playwright/mcp","--headless"]`}, {"ScopeSentry", "http", "", "[]"}} {
+		for _, item := range []struct{ name, transport, command, args string }{{"browser", "stdio", "npx", `["@playwright/mcp","--headless"]`}} {
 			flag := "mcp_default_v1/" + item.name
 			var done bool
 			if err = tx.Raw(`SELECT EXISTS(SELECT 1 FROM ai_runtime_seed WHERE tenant_id=? AND seed_key=?)`, assets.DefaultTenantID, flag).Scan(&done).Error; err != nil {

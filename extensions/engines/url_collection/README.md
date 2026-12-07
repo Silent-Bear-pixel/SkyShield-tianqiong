@@ -77,3 +77,7 @@ Tool/stage defaults in seconds: `waymore.timeout=300`, `katana.timeout=1800`,
 HTTPX use 5-second request timeouts and no request retry. These are development
 throughput defaults, not completion guarantees. Explicit saved configurations
 retain their values. Updated Engine packages are required for new defaults.
+
+## Browser HTTP defaults
+
+Target HTTP commands now use a randomly selected browser User-Agent by default. User-supplied User-Agent headers retain precedence and all other configured header bytes/order are preserved. HTTPX website probing retains its built-in random-agent option; screenshot capture, FFUF, Katana, Nuclei and Observer Ward receive an explicit command-level browser default. TLS certificate handling, rate/concurrency settings and HTTP evidence semantics are unchanged.

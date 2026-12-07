@@ -1,7 +1,9 @@
 "use client"
 
+import { AITaskDelete } from "./ai-task-delete"
 import * as React from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/common/page-header"
@@ -44,7 +46,7 @@ function nodeTitle(payload: Record<string, unknown>): string {
   return "—"
 }
 
-function TaskGraph({ graph, taskId, taskRunning, sourceNames, refresh }: { graph: AITaskGraph; taskId: string; taskRunning: boolean; sourceNames: Record<string,string>; refresh: () => Promise<unknown> }) {
+function TaskGraph({ graph, taskId, taskRunning, sourceNames, refresh, sourceOnly = false }: { sourceOnly?: boolean; graph: AITaskGraph; taskId: string; taskRunning: boolean; sourceNames: Record<string,string>; refresh: () => Promise<unknown> }) {
   const t = useTranslations("aiTasks")
   const [limit, setLimit] = React.useState(100)
   const [rerunning, setRerunning] = React.useState(false)
@@ -116,22 +118,22 @@ function TaskGraph({ graph, taskId, taskRunning, sourceNames, refresh }: { graph
     return result
   }, [graph.edges])
   return <div className="flex flex-col gap-2">
-    {graph.nodes.some(node => !node.inherited && node.kind === "intent" && node.state === "blocked") && <div><Button variant="outline" size="sm" disabled={rerunning} onClick={() => void rerun()}>{t("rerunBlocked")}</Button></div>}
+    {graph.nodes.some(node => !node.inherited && !node.readOnly && node.kind === "intent" && node.state === "blocked") && <div><Button variant="outline" size="sm" disabled={rerunning} onClick={() => void rerun()}>{t("rerunBlocked")}</Button></div>}
     {graph.truncated && <p className="text-sm text-muted-foreground">{t("graphTruncated")}</p>}
     {graph.nodes.slice(0, limit).map(node => <article key={node.id} className="rounded-md border bg-card p-3">
-      <div className="flex flex-wrap items-center gap-2"><Badge variant="outline">{node.kind}</Badge><Badge variant="secondary">{node.state}</Badge>{node.inherited && <Badge variant="outline">继承 · {sourceNames[node.sourceTaskId ?? ""] ?? "来源任务"}</Badge>}<span className="text-xs text-muted-foreground">#{node.id}</span><span className="break-all text-sm font-medium">{nodeTitle(node.payload)}</span></div>
+      <div className="flex flex-wrap items-center gap-2"><Badge variant="outline">{node.kind}</Badge><Badge variant="secondary">{node.state}</Badge>{node.inherited && <Badge variant="outline">继承 · {sourceNames[node.sourceTaskId ?? ""] ?? "来源任务"}</Badge>}<span className="text-xs text-muted-foreground">{node.readOnly ? "证据还原" : `#${node.id}`}</span><span className="break-all text-sm font-medium">{nodeTitle(node.payload)}</span></div>
       {(byNode.get(node.id) ?? []).map(asset => <p key={asset.assetId} className="mt-1 break-all text-sm text-muted-foreground">{t("asset")}: {asset.label} ({asset.assetType} · #{asset.assetId})</p>)}
       {(edges.get(node.id) ?? []).map(edge => <p key={`${edge.relation}-${edge.target}`} className="mt-1 text-xs text-muted-foreground">{edge.relation} → #{edge.target}</p>)}
 			{node.deleteReason && <p className="mt-1 text-sm text-muted-foreground">{t("intentDeleteReason")}: {node.deleteReason}</p>}
 			{node.deletionState === "pending" && <p className="mt-1 text-sm text-muted-foreground">{t("intentDeletePending")}</p>}
 			{node.deletionState === "conflict" && <p role="alert" className="mt-1 text-sm text-destructive">{t("intentDeleteConflict")}</p>}
-      {node.findingId && !node.inherited ? <Button className="mt-2" variant="outline" size="sm" onClick={() => setRetest({ id: node.findingId!, title: nodeTitle(node.payload) })}>{tRetest("retestTab")}</Button> : null}
-      {node.findingId && !node.inherited ? <Button className="mt-2 ml-2" variant="outline" size="sm" onClick={() => setEvidenceFinding({ id: node.findingId!, title: nodeTitle(node.payload) })}>{t("traffic.evidence")}</Button> : null}
-      {!node.inherited && node.kind === "intent" && ["blocked", "exhausted", "stopped"].includes(node.state) ? <Button className="mt-2" variant="outline" size="sm" disabled={rerunning} onClick={() => void rerun(node.id)}>{t("rerunIntent")}</Button> : null}
-      {!node.inherited && node.kind === "intent" && node.state === "running" && taskRunning ? <Button className="mt-2" variant="outline" size="sm" disabled={rerunning || node.deletionState === "pending"} onClick={() => void controlIntent(node.id, "pause")}>{t("pauseIntent")}</Button> : null}
-      {!node.inherited && node.kind === "intent" && node.state === "paused" ? <Button className="mt-2" variant="outline" size="sm" disabled={rerunning || node.deletionState === "pending"} onClick={() => void controlIntent(node.id, "resume")}>{t("resumeIntent")}</Button> : null}
-      {!node.inherited && node.kind === "intent" && node.state === "paused" && taskRunning ? <Button className="mt-2 ml-2" variant="outline" size="sm" disabled={rerunning || node.deletionState === "pending"} onClick={() => { setWorkerMessage(""); setMessageIntent({ id: node.id, title: nodeTitle(node.payload), requestId: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}` }) }}>{t("workerMessage")}</Button> : null}
-			{!node.inherited && node.kind === "intent" && ["open", "running", "paused"].includes(node.state) ? <Button className="mt-2 ml-2" variant="outline" size="sm" disabled={rerunning || node.deletionState === "pending"} onClick={() => { setDeleteReason(""); setDeleteMode("soft"); setDeletingIntent({ id: node.id, title: nodeTitle(node.payload) }) }}>{t("deleteIntent")}</Button> : null}
+      {!sourceOnly && node.findingId && !node.inherited ? <Button className="mt-2" variant="outline" size="sm" onClick={() => setRetest({ id: node.findingId!, title: nodeTitle(node.payload) })}>{tRetest("retestTab")}</Button> : null}
+      {!sourceOnly && node.findingId && !node.inherited ? <Button className="mt-2 ml-2" variant="outline" size="sm" onClick={() => setEvidenceFinding({ id: node.findingId!, title: nodeTitle(node.payload) })}>{t("traffic.evidence")}</Button> : null}
+      {!node.inherited && !node.readOnly && node.kind === "intent" && ["blocked", "exhausted", "stopped"].includes(node.state) ? <Button className="mt-2" variant="outline" size="sm" disabled={rerunning} onClick={() => void rerun(node.id)}>{t("rerunIntent")}</Button> : null}
+      {!node.inherited && !node.readOnly && node.kind === "intent" && node.state === "running" && taskRunning ? <Button className="mt-2" variant="outline" size="sm" disabled={rerunning || node.deletionState === "pending"} onClick={() => void controlIntent(node.id, "pause")}>{t("pauseIntent")}</Button> : null}
+      {!node.inherited && !node.readOnly && node.kind === "intent" && node.state === "paused" ? <Button className="mt-2" variant="outline" size="sm" disabled={rerunning || node.deletionState === "pending"} onClick={() => void controlIntent(node.id, "resume")}>{t("resumeIntent")}</Button> : null}
+      {!node.inherited && !node.readOnly && node.kind === "intent" && node.state === "paused" && taskRunning ? <Button className="mt-2 ml-2" variant="outline" size="sm" disabled={rerunning || node.deletionState === "pending"} onClick={() => { setWorkerMessage(""); setMessageIntent({ id: node.id, title: nodeTitle(node.payload), requestId: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}` }) }}>{t("workerMessage")}</Button> : null}
+			{!node.inherited && !node.readOnly && node.kind === "intent" && ["open", "running", "paused"].includes(node.state) ? <Button className="mt-2 ml-2" variant="outline" size="sm" disabled={rerunning || node.deletionState === "pending"} onClick={() => { setDeleteReason(""); setDeleteMode("soft"); setDeletingIntent({ id: node.id, title: nodeTitle(node.payload) }) }}>{t("deleteIntent")}</Button> : null}
       <details className="mt-1 text-xs"><summary className="cursor-pointer text-muted-foreground">{t("viewData")}</summary><pre className="mt-1 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(node.payload, null, 2)}</pre></details>
     </article>)}
     {!graph.nodes.length && <p className="text-sm text-muted-foreground">{t("noGraph")}</p>}
@@ -168,7 +170,8 @@ function TaskGraph({ graph, taskId, taskRunning, sourceNames, refresh }: { graph
   </div>
 }
 
-export function AITaskDetail({ id }: { id: string }) {
+export function AITaskDetail({ id, workbenchKind }: { id: string; workbenchKind?: "code_audit" | "internal_pentest" | "firmware_audit" }) {
+  const router = useRouter()
   const t = useTranslations("aiTasks")
   const locale = useLocale()
   const { task, graph } = useAITask(id)
@@ -199,34 +202,40 @@ export function AITaskDetail({ id }: { id: string }) {
   }, [id])
   if (task.error) return <div className={COMPACT_CONTENT_GUTTER_CLASS}><AppErrorState error={normalizeError(task.error)} onRetry={task.refetch} /></div>
   const item = task.data
+  const firmwareOnly = item?.workbenchKind === "firmware_audit"
+  const sourceOnly = item?.workbenchKind === "code_audit" || firmwareOnly
+  if (item && workbenchKind && item.workbenchKind !== workbenchKind) return <p role="alert">任务不属于当前工作台。</p>
+  const intranetOnly = item?.workbenchKind === "internal_pentest"
+  const taskBase = firmwareOnly ? "/firmware-audit/tasks" : intranetOnly ? "/internal-pentest/tasks" : sourceOnly ? "/code-audit/tasks" : "/ai/tasks"
   const doAction = async (action: AITaskAction) => {
     try { await control.mutateAsync({ id, action }); toast.success(t("actionSuccess")) }
     catch { toast.error(t("actionError")) }
   }
   return <>
     <PageHeader code="AI-03" title={item?.displayName || t("title")} description={item?.goal}
-      action={<Button variant="outline" render={<Link href="/ai/tasks/" />}>{t("back")}</Button>} />
+      action={<Button variant="outline" render={<Link href={`${taskBase}/`} />}>{t("back")}</Button>} />
     <div className={COMPACT_CONTENT_GUTTER_CLASS}>
       <ContentHandoff owner="ai-task-detail-content" layer="workspace" isLoading={task.isPending}
         skeleton={<div className="flex flex-col gap-2" aria-label={t("loading")}><Skeleton className="h-16 w-full" /><Skeleton className="h-48 w-full" /></div>}>
         {item && <div className="flex min-w-0 flex-col gap-4">
-          <div className="flex flex-wrap items-center gap-2"><AITaskStatusBadge task={item} />
+          <div className="flex flex-wrap items-center gap-2"><AITaskStatusBadge task={item} /><AITaskDelete id={id} name={item.displayName} onDeleted={() => router.push(firmwareOnly ? "/firmware-audit/tasks/" : item.workbenchKind === "internal_pentest" ? "/internal-pentest/tasks/" : item.workbenchKind === "code_audit" ? "/code-audit/tasks/" : "/ai/tasks/")} />
+			{(sourceOnly || intranetOnly) && <Button size="sm" variant="outline" render={<Link href={`/ai/chat/?c=${firmwareOnly ? "firmware:" : intranetOnly ? "intranet:" : ""}${id}`} />}>AI 对话</Button>}
 			<AITaskModelChainDialog task={item} onSaved={async()=>{await task.refetch()}} />
             {item.status === "created" && !item.queued && <Button size="sm" disabled={control.isPending} onClick={() => void doAction("start")}>{t("start")}</Button>}
-            {item.status === "paused" && <Button size="sm" disabled={control.isPending} onClick={() => void doAction("resume")}>{t("resume")}</Button>}
+            {!item.queued && (item.status === "paused" || item.status === "failed") && <Button size="sm" disabled={control.isPending} onClick={() => void doAction("resume")}>{t("resume")}</Button>}
             {(item.status === "running" || item.queued) && <Button variant="outline" size="sm" disabled={control.isPending} onClick={() => void doAction("pause")}>{t("pause")}</Button>}
             {(item.status === "running" || item.status === "paused" || item.queued || item.status === "created") && <Button variant="outline" size="sm" disabled={control.isPending} onClick={() => void doAction("stop")}>{t("stop")}</Button>}
           </div>
           <div className="grid gap-2 rounded-md border bg-card p-3 text-sm md:grid-cols-3">
-            <div><span className="text-muted-foreground">{t("target")}: </span>{item.targetId ?? t("allAssets")}</div>
+            <div><span className="text-muted-foreground">{sourceOnly ? "审计范围" : t("target")}: </span>{firmwareOnly ? "绑定的固件镜像与组织" : intranetOnly ? "绑定的内网项目与组织" : sourceOnly ? "绑定的源码版本" : item.targetId ?? t("allAssets")}</div>
             <div><span className="text-muted-foreground">{t("workers")}: </span>{item.workerCount || "全局默认"}</div>
             <div><span className="text-muted-foreground">{t("seconds")}: </span>{item.timeoutSeconds || "不限时"}</div>
             {item.description && <div className="break-words md:col-span-3">{item.description}</div>}
             {item.errorMessage && <div className="break-words text-destructive md:col-span-3">{item.errorMessage}</div>}
             {!!item.sourceTaskIds?.length && <div className="flex flex-wrap gap-2 md:col-span-3"><span className="text-muted-foreground">关联来源任务:</span>{item.sourceTaskIds.map(source => <Link className="text-primary hover:underline" key={source} href={`/ai/tasks/${source}/`}>{sourceNames[source] ?? "来源任务"}</Link>)}</div>}
           </div>
-          <Tabs value={activeTab} onValueChange={setActiveTab}><div className="max-w-full overflow-x-auto"><TabsList variant="content" className="w-max"><TabsTrigger value="graph">{t("graph")}</TabsTrigger><TabsTrigger value="assets">{t("assets")}</TabsTrigger><TabsTrigger value="findings">{t("findings")}</TabsTrigger><TabsTrigger value="coverageGraph">{t("coverageGraph.title")}</TabsTrigger><TabsTrigger value="intelligence">{t("intelligence.title")}</TabsTrigger><TabsTrigger value="traffic">{t("traffic.title")}</TabsTrigger><TabsTrigger value="oast">{t("oast")}</TabsTrigger><TabsTrigger value="mainagent">{t("mainAgent")}</TabsTrigger><TabsTrigger value="activity">{t("activity")}</TabsTrigger><TabsTrigger value="approvals">{t("approvals")}</TabsTrigger></TabsList></div>
-            <TabsContent value="graph">{graph.error ? <AppErrorState error={normalizeError(graph.error)} onRetry={graph.refetch} /> : graph.isPending ? <Skeleton className="h-48 w-full" /> : graph.data && <TaskGraph graph={graph.data} taskId={id} taskRunning={item.status === "running"} sourceNames={sourceNames} refresh={() => Promise.all([graph.refetch(), task.refetch()])} />}<TaskLLMUsage taskId={id} running={item.status === "running"} /><TaskScopeCard taskId={id} sourceNames={sourceNames} running={item.status === "running"} /><TaskGoals taskId={id} /><TaskConstraints taskId={id} /><TaskInterceptRulesCard taskId={id} /></TabsContent>
+          <Tabs value={activeTab} onValueChange={setActiveTab}><div className="max-w-full overflow-x-auto"><TabsList variant="content" className="w-max"><TabsTrigger value="graph">{t("graph")}</TabsTrigger><TabsTrigger value="assets">{t("assets")}</TabsTrigger><TabsTrigger value="findings">{t("findings")}</TabsTrigger>{!sourceOnly && <><TabsTrigger value="coverageGraph">{t("coverageGraph.title")}</TabsTrigger><TabsTrigger value="intelligence">{t("intelligence.title")}</TabsTrigger><TabsTrigger value="traffic">{t("traffic.title")}</TabsTrigger><TabsTrigger value="oast">{t("oast")}</TabsTrigger></>}<TabsTrigger value="mainagent">{t("mainAgent")}</TabsTrigger><TabsTrigger value="activity">{t("activity")}</TabsTrigger><TabsTrigger value="approvals">{t("approvals")}</TabsTrigger></TabsList></div>
+            <TabsContent value="graph">{graph.error ? <AppErrorState error={normalizeError(graph.error)} onRetry={graph.refetch} /> : graph.isPending ? <Skeleton className="h-48 w-full" /> : graph.data && <TaskGraph sourceOnly={sourceOnly} graph={graph.data} taskId={id} taskRunning={item.status === "running"} sourceNames={sourceNames} refresh={() => Promise.all([graph.refetch(), task.refetch()])} />}<TaskLLMUsage taskId={id} running={item.status === "running"} />{!sourceOnly && !intranetOnly && <TaskScopeCard taskId={id} sourceNames={sourceNames} running={item.status === "running"} />}<TaskGoals taskId={id} /><TaskConstraints taskId={id} />{!sourceOnly && !intranetOnly && <TaskInterceptRulesCard taskId={id} />}</TabsContent>
             <TabsContent value="assets">
               <div className="flex flex-col gap-3">
                 <p className="text-sm text-muted-foreground">{t("assetsDescription")}</p>
@@ -250,11 +259,11 @@ export function AITaskDetail({ id }: { id: string }) {
               </div>
             </TabsContent>
             <TabsContent value="coverageGraph">{activeTab === "coverageGraph" && <TaskCoverageGraph key={id} taskId={id} coverageEnabled={item.coverageEnabled} sourceNames={sourceNames} />}</TabsContent>
-            <TabsContent value="findings">{activeTab === "findings" && <TaskFindings key={id} taskId={id} />}</TabsContent>
+            <TabsContent value="findings">{activeTab === "findings" && <TaskFindings key={id} taskId={id} sourceOnly={sourceOnly} firmwareOnly={firmwareOnly} />}</TabsContent>
             <TabsContent value="intelligence">{activeTab === "intelligence" && <TaskIntelligence key={id} taskId={id} sourceNames={sourceNames} running={item.status === "running"} />}</TabsContent>
             <TabsContent value="traffic">{activeTab === "traffic" && <TaskTraffic key={id} taskId={id} findings={(graph.data?.nodes ?? []).filter(node=>node.findingId && !node.inherited).map(node=>({id:node.findingId!,title:nodeTitle(node.payload)}))} />}</TabsContent>
             <TabsContent value="oast">{activeTab === "oast" && <OASTPanel key={id} scope={{ kind: "task", id }} />}</TabsContent>
-            <TabsContent value="mainagent">{activeTab === "mainagent" && <TaskMainSessions key={id} taskId={id} status={item.status} />}</TabsContent>
+            <TabsContent value="mainagent">{activeTab === "mainagent" && <TaskMainSessions key={id} taskId={id} status={item.status} sourceOnly={sourceOnly} />}</TabsContent>
             <TabsContent value="approvals">{activeTab === "approvals" ? <ApprovalRecords taskId={id} /> : null}</TabsContent>
             <TabsContent value="activity"><div className="flex flex-col gap-2">
               {activeTab === "activity" && <TaskApprovalExecution taskId={id} />}

@@ -144,10 +144,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
 	if maxDuration > 0 {
-		maxDuration -= time.Since(started)
-		if maxDuration <= 0 {
-			return "", context.DeadlineExceeded
-		}
+		maxDuration = max(maxDuration-time.Since(started), time.Nanosecond)
 	}
 
 	prompt := chatSystem(agentKey, c.workDir, sessionWorkDir)
@@ -188,9 +185,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		MaxDuration:           maxDuration,
 		Compaction:            compactionConfig(c.window),
 		Todos:                 actool.NewTodoStore(),
-		// large tool output spills to cmd-output/ under the session dir.
-		// 截断上限用 SDK 默认(tool.Capture 的 30000 字符)。
-		ToolOutputDir: filepath.Join(sessionWorkDir, "cmd-output"),
+		// Large results use shared context budgeting and resumable snapshots.
+		ToolOutputDir:        filepath.Join(sessionWorkDir, "cmd-output"),
+		ReportOutputCoverage: true,
 		// 命中预算(步数)→ SDK 跑收尾:输出一句总结。Prompt 与收尾轮数按本 agent key 后台可编辑
 		// (自定义 agent 各自一份;留空/0 用通用默认:10 轮)。
 		Settlement:          wrapupSettlementContext(ctx, agentKey, nil),

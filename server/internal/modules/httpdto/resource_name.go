@@ -23,6 +23,10 @@ func AILlmProfileName(id string) string {
 
 func AITaskName(id int64) string { return fmt.Sprintf("aiTasks/%d", id) }
 
+func WorkbenchProjectName(id string) string { return "workbenchProjects/" + id }
+
+func WorkbenchConversationName(id int64) string { return fmt.Sprintf("workbenchConversations/%d", id) }
+
 func AIScheduleName(id int64) string { return fmt.Sprintf("aiSchedules/%d", id) }
 
 func AIAgentSettingName(key string) string { return "aiAgentSettings/" + key }
@@ -213,6 +217,10 @@ func ParseScanWorkflowName(value string) (string, error) {
 	return resourcenames.ParseScanWorkflow(value)
 }
 
-func FofaSettingName() string { return "fofaSettings/current" }
+func SpaceSearchSettingName(provider string) string { return provider + "Settings/current" }
 
-func FofaSearchName(id string) string { return "fofaSearches/" + id }
+func SpaceSearchName(provider, id string) string { return provider + "Searches/" + id }
+
+func FirmwareProjectName(id string) string       { return "firmwareProjects/" + id }
+func FirmwareVulnerabilityName(id string) string { return "firmwareVulnerabilities/" + id }
+func FirmwareConversationName(id int64) string   { return fmt.Sprintf("firmwareConversations/%d", id) }

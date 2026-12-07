@@ -51,10 +51,13 @@ func verifyARTEXSkillPackagesPostgres(t *testing.T, ctx context.Context, db *sql
 	for _, item := range items {
 		names[item.Name] = true
 	}
-	for _, name := range []string{"api-recon", "playwright-cli", "scopesentry"} {
+	for _, name := range []string{"api-recon", "playwright-cli", "info-gath"} {
 		if !names[name] {
 			t.Fatalf("native skill missing %s", name)
 		}
+	}
+	if names["scopesentry"] {
+		t.Fatal("retired ScopeSentry skill was seeded")
 	}
 	text, err := facade.Read(ctx, admin, "api-recon", "SKILL.md")
 	if err != nil || !strings.Contains(text, "api-recon") {
@@ -181,13 +184,13 @@ func verifyARTEXSkillPackagesPostgres(t *testing.T, ctx context.Context, db *sql
 	if !found {
 		t.Fatal("missing-skill attempts not tracked")
 	}
-	if err = facade.Delete(ctx, admin, "scopesentry"); err != nil {
+	if err = facade.Delete(ctx, admin, "playwright-cli"); err != nil {
 		t.Fatal(err)
 	}
 	if err = store.SeedBuiltinSkills(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = facade.Read(ctx, admin, "scopesentry", "SKILL.md"); !errors.Is(err, settings.ErrProfileNotFound) {
+	if _, err = facade.Read(ctx, admin, "playwright-cli", "SKILL.md"); !errors.Is(err, settings.ErrProfileNotFound) {
 		t.Fatalf("deleted builtin recreated: %v", err)
 	}
 }

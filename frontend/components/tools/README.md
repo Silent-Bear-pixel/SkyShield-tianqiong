@@ -2,11 +2,40 @@
 
 ## Cyberspace Search
 
-`/tools/space-search/` uses `use-fofa.ts` and `fofa.service.ts`. Provider search is
-an explicit mutation with retry disabled. Returning to a cached page never
-queries FOFA again; query/page/account transitions clear row selection and
-discard stale responses. Sync submits only a server-owned snapshot ID and row
-indexes, with organization and optional Target selection.
+`/tools/space-search/` uses `use-space-search.ts` and `space-search.service.ts`.
+FOFA, Hunter and Shodan have separate tabs, credential settings and query cache
+keys. Provider search is an explicit mutation with retry disabled. Returning to
+a cached page never queries the provider again. Row selections are keyed by page
+and survive pagination; query/account transitions clear selection and discard
+stale responses. Changing providers unmounts the
+previous workspace so its pending response cannot become another provider's
+results. Sync submits only a server-owned snapshot ID and row indexes, with
+organization and optional Target selection.
+
+The toolbar supports selecting the current page, selecting all query results,
+and syncing all results without first selecting rows. Selection itself does not
+query unloaded pages. Confirming a full-query sync explicitly authorizes sequential
+page queries and imports, reusing cached snapshots while they remain valid. There
+is no application-level total-result cap. The dialog shows page/row progress,
+partial failures and skipped invalid/deselected rows. Provider errors and incomplete
+pages stop the loop without automatic retry; completed imports remain saved.
+Stop/resume checkpoints live in the mounted workspace, so keep the page open.
+Resuming reuses the pending snapshot for an uncertain import and the server's
+idempotency ledger, without repeating completed pages. Expired explicit selections
+must be searched again rather than applying row indexes to refreshed results.
+
+FOFA alone requests Email and offers historical data. Shodan uses its native
+100-result page size. Hunter's explicit connection test performs a minimal
+search, so the settings dialog discloses the possible query-credit cost. No
+search or credential test runs automatically on mount or provider changes.
+Existing `fofa-search-workspace` loading-owner and `fofa-query-panel` slot IDs
+remain stable for the shared workspace's loading contract.
+
+`node scripts/tianqiong-space-search-ui-smoke.mjs` verifies all three providers
+against a production frontend using intercepted HTTP fixtures. Set
+`TIANQIONG_UI_SMOKE_URL` and, if necessary, `TIANQIONG_CHROMIUM`; it exercises
+configuration, explicit credential tests, cross-page selection, full-query sync,
+failure handling and mobile layout without using real provider accounts.
 
 ## Wordlists Pagination
 
@@ -161,9 +190,7 @@ retry it automatically. Tabs and history are in-memory and account scoped.
 History navigation and request editing must not perform network requests.
 The transport service derives the destination from the Raw request's absolute
 URL or Host and supplies the existing sender API's `targetUrl`; it is never a
-page input. Preserve the supplied authority and any explicit port; do not add
-80/443 to a Host or URL that omitted its port, or serialize away an explicit
-default port. This is one request contract, with no fallback or automatic resend.
+page input. This is one request contract, with no fallback or automatic resend.
 The backend remains the authority for HTTP framing, permissions and blacklists.
 The optional protocol selector is only used for origin-form requests; no URL
 input or generation step is required. The shared

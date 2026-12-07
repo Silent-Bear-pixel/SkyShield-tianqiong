@@ -347,11 +347,7 @@ func TestMostlyCompetentModelStaysBounded(t *testing.T) {
 			if peak > window {
 				t.Fatalf("the last fifteen turns peaked at %d over a %d window "+
 					"(accepted=%d rejected=%d nudges=%d); occasional mistakes must not break "+
-					"compression.\nThe mechanism: a couple of ignored or failed nudges trip the "+
-					"attempt ladder, and suppression then lifts only after NudgeGrowthFloor "+
-					"(%d tokens) of further growth — more than half this window. Nudging goes "+
-					"quiet at ~90%% usage and does not resume before overflow. See "+
-					"noa.TestSuppressionReleaseFitsInsideTheWindow.",
+					"compression (suppression release requires %d tokens of growth).",
 					peak, window, c.accepted, c.rejected, c.nudgesSeen,
 					noa.NudgeGrowthFloor(sess.Config()))
 			}

@@ -27,6 +27,13 @@ func (s *TaskStore) ClaimMainChat(ctx context.Context, user int, taskID int64, r
 		if err != nil {
 			return err
 		}
+		var deleted bool
+		if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM public.workbench_run WHERE task_id=? AND chat_deleted_at IS NOT NULL) OR EXISTS(SELECT 1 FROM public.intranet_run r JOIN public.intranet_project p ON p.id=r.project_id WHERE r.task_id=? AND (r.chat_deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL)) OR EXISTS(SELECT 1 FROM public.firmware_run r JOIN public.firmware_project p ON p.id=r.project_id WHERE r.task_id=? AND (r.chat_deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL))`, taskID, taskID, taskID).Scan(&deleted).Error; err != nil {
+			return err
+		}
+		if deleted {
+			return aiapp.ErrTaskNotFound
+		}
 		q := tx.Exec(`INSERT INTO ai_task_main_chat_run(task_id,tenant_id,owner_user_id,run_id,status,lease_until)
           VALUES(?,?,?,?::uuid,'running',clock_timestamp()+interval '30 seconds')
           ON CONFLICT(task_id) DO UPDATE SET run_id=EXCLUDED.run_id,status='running',lease_until=EXCLUDED.lease_until,created_at=clock_timestamp()

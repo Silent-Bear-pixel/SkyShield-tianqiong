@@ -8,12 +8,17 @@ const fixtures = vi.hoisted(() => ({
     chatLLMProfiles: vi.fn(),
     conversations: vi.fn(),
     deleteConversation: vi.fn(),
+    deleteConversations: vi.fn(),
     renameConversation: vi.fn(),
     pinConversation: vi.fn(),
   },
-  toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
+  audit: { conversations: vi.fn(), deleteConversation: vi.fn(), deleteConversations: vi.fn() },
+  toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() },
 }))
+vi.mock("@/services/code-audit-chat.service", () => ({ codeAuditChatAPI: fixtures.audit }))
 vi.mock("@/services/artex-ai.service", () => ({ api: fixtures.api }))
+vi.mock("@/services/intranet-chat.service", () => ({ intranetChatAPI: { conversations: async () => [] } }))
+vi.mock("@/services/firmware-chat.service", () => ({ firmwareChatAPI: { conversations: async () => [] } }))
 vi.mock("sonner", () => ({ toast: fixtures.toast }))
 
 const conversation = {
@@ -33,7 +38,8 @@ async function openMenu() {
 
 describe("AI conversation actions", () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
+    fixtures.audit.conversations.mockResolvedValue([])
     localStorage.clear()
     window.history.replaceState(null, "", "/ai/chat/")
     fixtures.api.agents.mockResolvedValue([])
@@ -52,9 +58,9 @@ describe("AI conversation actions", () => {
     fireEvent.click(within(await openMenu()).getByRole("menuitem", { name: "删除" }))
     const dialog = await screen.findByRole("alertdialog")
     expect(within(dialog).getByText("删除对话「删除测试对话」？")).toBeVisible()
-    expect(within(dialog).getByText(/关联的自动任务/)).toBeVisible()
+    expect(within(dialog).getByText(/关联的未完成自动任务/)).toBeVisible()
     fireEvent.click(within(dialog).getByRole("button", { name: "删除" }))
-    await waitFor(() => expect(fixtures.api.deleteConversation).toHaveBeenCalledWith(conversation.id))
+    await waitFor(() => expect(fixtures.api.deleteConversation).toHaveBeenCalledWith(conversation.id, false))
     await waitFor(() => expect(screen.queryByRole("button", { name: "管理对话「删除测试对话」" })).not.toBeInTheDocument())
   })
 
@@ -77,4 +83,42 @@ describe("AI conversation actions", () => {
     fireEvent.click(within(await openMenu()).getByRole("menuitem", { name: "置顶" }))
     await waitFor(() => expect(fixtures.api.pinConversation).toHaveBeenCalledWith(conversation.id, true))
   })
+  it("offers deletion for code audit conversations and removes them without deleting the project", async () => {
+    fixtures.api.conversations.mockResolvedValue([])
+    fixtures.audit.conversations.mockResolvedValue([{ ...conversation, id: "42", agent_key: "mainagent" }])
+    fixtures.audit.deleteConversation.mockImplementation(async () => {
+      fixtures.audit.conversations.mockRejectedValue(new Error("offline"))
+      return { items: [{ id: "42", ok: true }] }
+    })
+    render(<ChatPage />)
+    fireEvent.click(within(await openMenu()).getByRole("menuitem", { name: "删除" }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(within(dialog).getByText(/与任务共用的文件/)).toBeVisible()
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }))
+    await waitFor(() => expect(fixtures.audit.deleteConversation).toHaveBeenCalledWith("42", false))
+    await waitFor(() => expect(screen.queryByRole("button", { name: "管理对话「删除测试对话」" })).not.toBeInTheDocument())
+    expect(fixtures.api.deleteConversation).not.toHaveBeenCalled()
+  })
+
+  it("bulk-selects both kinds and retains failed items after partial deletion", async () => {
+    fixtures.audit.conversations.mockResolvedValue([{ ...conversation, id: "42", title: "代码审计对话", agent_key: "mainagent" }])
+    fixtures.api.deleteConversations.mockResolvedValue({ items: [{ id: conversation.id, ok: false, error: "无法删除" }] })
+    fixtures.audit.deleteConversations.mockImplementation(async () => {
+      fixtures.audit.conversations.mockRejectedValue(new Error("offline"))
+      return { items: [{ id: "42", ok: true }] }
+    })
+    render(<ChatPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "多选" }))
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择当前筛选的全部对话" }))
+    expect(screen.getByText("已选 2 个")).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "删除" }))
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("radio", { name: "是，同步删除关联漏洞" }))
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "确认删除" }))
+    await waitFor(() => expect(fixtures.audit.deleteConversations).toHaveBeenCalledWith(["42"], true))
+    expect(fixtures.api.deleteConversations).toHaveBeenCalledWith([conversation.id], true)
+    await waitFor(() => expect(screen.queryByRole("button", { name: "管理对话「代码审计对话」" })).not.toBeInTheDocument())
+    expect(screen.getByRole("button", { name: "管理对话「删除测试对话」" })).toBeVisible()
+    expect(fixtures.toast.error).toHaveBeenCalledWith(expect.stringContaining("无法删除"))
+  })
+
 })

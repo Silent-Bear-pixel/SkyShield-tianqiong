@@ -200,12 +200,31 @@ func (s *ExplorationStore) Root() (description, goal string, err error) {
 
 // AddNode writes a typed reasoning node with optional anchors to asset ids.
 func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
+	return s.AddNodeFromFacts(kind, payload, priority, state, origin, anchors, nil)
+}
+
+// AddNodeFromFacts atomically saves a node and the facts it was derived from.
+func (s *ExplorationStore) AddNodeFromFacts(kind string, payload map[string]any, priority int, state, origin string, anchors, facts []int64) (int64, error) {
+	return s.addNode(kind, payload, priority, state, origin, anchors, facts, 0)
+}
+
+func (s *ExplorationStore) AddFactFromIntent(payload map[string]any, origin string, anchors []int64, intent int64) (int64, error) {
+	return s.addNode(KindFact, payload, 5, "confirmed", origin, anchors, nil, intent)
+}
+
+func (s *ExplorationStore) addNode(kind string, payload map[string]any, priority int, state, origin string, anchors, facts []int64, intent int64) (int64, error) {
 	raw, _ := json.Marshal(payload)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if intent > 0 {
+		var found int64
+		if err := tx.QueryRow(`SELECT id FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='intent' FOR SHARE`, intent, s.expID).Scan(&found); err != nil {
+			return 0, fmt.Errorf("intent_id 必须是本任务的意图：%w", err)
+		}
+	}
 	var id int64
 	if err := tx.QueryRow(`
 INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
@@ -215,6 +234,14 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 	}
 	for _, a := range anchors {
 		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
+			return 0, err
+		}
+	}
+	if err := linkFactsTx(tx, s.expID, id, facts); err != nil {
+		return 0, err
+	}
+	if intent > 0 {
+		if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id) VALUES($1,$2,'yields',$3)`, s.expID, intent, id); err != nil {
 			return 0, err
 		}
 	}

@@ -19,10 +19,10 @@ import (
 
 // The end-to-end property: a long cooperative session advances past tier 1.
 func TestLongSessionReachesTierTwo(t *testing.T) {
-	// Consolidation must work both here and on the smaller window below.
+	// Exercise a larger window as well as the 40K regression below.
 	sess := simSession(t, 128_000)
 	a := newSimAgent(t, sess, 1)
-	for range 182 {
+	for range 400 {
 		a.work(4000)
 		a.observe()
 	}
@@ -51,7 +51,7 @@ func TestTierNudgeNamesItsTargetsInAReadableFormat(t *testing.T) {
 	sess := simSession(t, 128_000)
 	a := newSimAgent(t, sess, 1)
 
-	for range 182 {
+	for range 400 {
 		a.work(4000)
 		view := sess.View(a.history)
 		nudge := findNudge(view)
@@ -81,15 +81,18 @@ func TestTierNudgeNamesItsTargetsInAReadableFormat(t *testing.T) {
 		}
 		return
 	}
-	t.Skip("no tier nudge fired in this run")
+	t.Fatal("no tier nudge fired in this run")
 }
 
-// Small windows need useful tier consolidation as well as raw-output summaries.
-func TestTierTwoRemainsReachableOnSmallWindows(t *testing.T) {
+// Small windows must consolidate summaries too. This used to assert the
+// absence of tier 2 and failed once that limitation had already been fixed.
+func TestTierTwoWorksOnSmallWindows(t *testing.T) {
 	const window = 40_000
 	sess := simSession(t, window)
 	a := newSimAgent(t, sess, 1)
-	for range 120 {
+	// Earlier raw compression keeps usage low, so run long enough for the
+	// summaries themselves to reach the configured consolidation threshold.
+	for range 240 {
 		a.work(4000)
 		a.observe()
 	}
@@ -103,10 +106,17 @@ func TestTierTwoRemainsReachableOnSmallWindows(t *testing.T) {
 		}
 	}
 	if byTier[2]+byTier[3] == 0 {
-		t.Fatalf("tier consolidation stopped working at a %d window (blocks %v)",
-			window, byTier)
+		t.Fatalf("no consolidated block at a %d window: %v", window, byTier)
 	}
-	t.Logf("window=%d: active tiers=%v, tier-1 summaries=%d tokens", window, byTier, summaryTokens)
+	if summaryTokens > window/4 {
+		t.Fatalf("unconsolidated summaries occupy %d of %d tokens", summaryTokens, window)
+	}
+	for _, tokens := range a.viewTokens {
+		if tokens > window {
+			t.Fatalf("request exceeded small window: %d > %d", tokens, window)
+		}
+	}
+	t.Logf("window=%d active tiers=%v tier-1 summary tokens=%d", window, byTier, summaryTokens)
 }
 
 // Consolidation must actually pay: a tier-2 block has to be smaller than the
@@ -114,7 +124,7 @@ func TestTierTwoRemainsReachableOnSmallWindows(t *testing.T) {
 func TestTierTwoConsolidationReclaimsTokens(t *testing.T) {
 	sess := simSession(t, 200_000)
 	a := newSimAgent(t, sess, 1)
-	for range 285 {
+	for range 450 {
 		a.work(4000)
 		a.observe()
 	}
@@ -150,7 +160,7 @@ func TestTierTwoConsolidationReclaimsTokens(t *testing.T) {
 			b.BlockID, b.Tier, len(b.DirectBlockIDs), absorbed, own, float64(absorbed)/float64(own))
 	}
 	if checked == 0 {
-		t.Skip("no tier-2 block formed in this run")
+		t.Fatal("no tier-2 block formed in this run")
 	}
 }
 

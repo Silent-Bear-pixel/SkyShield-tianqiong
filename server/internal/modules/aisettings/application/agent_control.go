@@ -53,6 +53,9 @@ func (f *AgentControlFacade) PatchConfig(ctx context.Context, user int, key stri
 	if err != nil {
 		return err
 	}
+	if (key == airuntime.CodeAuditAgentKey || key == airuntime.IntranetAgentKey || key == airuntime.FirmwareAgentKey) && (input.WebSearch != nil && *input.WebSearch || input.InteractiveShell != nil && *input.InteractiveShell) {
+		return ErrAgentCatalogInvalid
+	}
 	if input.MaxTurns != nil && (*input.MaxTurns < 0 || *input.MaxTurns > 1000) || input.RunSeconds != nil && (*input.RunSeconds < 0 || *input.RunSeconds > 86400) {
 		return ErrAgentCatalogInvalid
 	}
@@ -114,6 +117,12 @@ func (f *AgentControlFacade) Visibility(ctx context.Context, user int, key strin
 func (f *AgentControlFacade) SetVisibility(ctx context.Context, user int, key string, input AgentVisibility) error {
 	if _, err := f.catalog.Get(ctx, user, key); err != nil {
 		return err
+	}
+	if (key == airuntime.CodeAuditAgentKey || key == airuntime.FirmwareAgentKey) && (len(input.MCP) > 0 || len(input.Skill) > 0) {
+		return ErrAgentCatalogInvalid
+	}
+	if key == airuntime.IntranetAgentKey && len(input.Skill) > 0 {
+		return ErrAgentCatalogInvalid
 	}
 	if len(input.MCP) > 1000 || len(input.Skill) > 1000 {
 		return ErrAgentCatalogInvalid
