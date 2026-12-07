@@ -1,0 +1,40 @@
+name: Sign release artifacts
+on:
+  workflow_dispatch:
+    inputs:
+      references:
+        description: JSON array of immutable solder110/skyshield image or Engine package references
+        required: true
+        type: string
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad
+        with:
+          cosign-release: v3.1.6
+      - name: Sign immutable references with GitHub OIDC
+        env:
+          RELEASE_REFERENCES: ${{ inputs.references }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          references = json.loads(os.environ['RELEASE_REFERENCES'])
+          if not isinstance(references, list) or not 1 <= len(references) <= 32:
+              raise SystemExit('Expected 1–32 immutable references')
+          for reference in references:
+              if not isinstance(reference, str) or not re.fullmatch(r'docker\.io/solder110/skyshield-[a-z0-9-]+@sha256:[0-9a-f]{64}', reference):
+                  raise SystemExit('Reference is outside the release namespace')
+          for reference in references:
+              subprocess.run(['cosign', 'sign', '--yes', reference], check=True)
+          PY
