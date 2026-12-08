@@ -1,5 +1,6 @@
 *
 !.dockerignore
+!deploy.sh
 !compose.release.yaml
 !engine-inventory.yaml
 !frontend/

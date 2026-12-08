@@ -60,23 +60,34 @@ Linux 需安装 Go 1.26.10、Node.js 22、pnpm、Python 3、PostgreSQL 和 Redis
 
 v0.1.0 支持 **Linux amd64、Docker Engine 28 或更新版本**。全新机器只需 Docker；Compose、证书生成、数据库初始化、默认字典和工具均由镜像提供，不需要本机 Go、Node、Python 或 OpenSSL。
 
-无需下载源码，可直接执行（替换服务器 IP）：
+使用本仓库最新的 [deploy.sh](https://raw.githubusercontent.com/Vme18000yuan/SkyShield/main/deploy.sh)（替换服务器 IP）；单独下载该脚本即可，无需下载源码：
+
+```bash
+chmod +x deploy.sh
+PUBLIC_HOST=服务器IP ./deploy.sh
+./deploy.sh status
+./deploy.sh logs server
+./deploy.sh stop
+./deploy.sh start
+```
+
+首次部署会预拉取固件分析 Worker，镜像较大。拉取应用镜像或固件镜像时，脚本会监视该阶段的整体输出：默认连续 300 秒没有新输出就结束本次拉取，等待 5 秒后重试，最多尝试 3 次；脚本不限制有输出的下载总时长。多个镜像层同时下载时，只要其他层仍有输出，超时计时就会重置。重试时，已下载但尚未导入的层可能需要重新下载。首次运行时 Docker 自行拉取 bootstrap 镜像的过程不受这个监控。
+
+网络较慢、长时间没有进度输出或解压耗时较长时，可调大无输出超时，避免误判，并可调整总尝试次数；将 `SKYSHIELD_PULL_IDLE_TIMEOUT` 设为 `0` 可关闭无输出超时：
+
+```bash
+SKYSHIELD_PULL_IDLE_TIMEOUT=600 SKYSHIELD_PULL_ATTEMPTS=4 PUBLIC_HOST=服务器IP ./deploy.sh
+```
+
+镜像下载使用 **Docker daemon 的网络和代理设置**；`SKYSHIELD_HTTP_PROXY` / `SKYSHIELD_HTTPS_PROXY` 配置的是应用容器的代理，不能代替 daemon 代理。可参阅 [Docker daemon 代理配置](https://docs.docker.com/engine/daemon/proxy/)。若多次重试仍失败，请检查 daemon 到 Docker Hub 及其镜像下载节点的连接。
+
+已有 v0.1.0 的 bootstrap 镜像也可配合仓库最新 `deploy.sh` 使用这些重试功能。v0.1.0 Release 中旧的脚本附件和以下直接运行镜像的命令仍使用已发布镜像内的旧部署逻辑；重新构建并发布 bootstrap 镜像后，直接运行镜像才会包含这次改进：
 
 ```bash
 docker run --rm -i -v /var/run/docker.sock:/var/run/docker.sock \
   -e PUBLIC_HOST=服务器IP -e PUBLIC_PORT=8443 \
   --entrypoint /usr/local/bin/skyshield-release \
   solder110/skyshield-bootstrap:v0.1.0 up
-```
-
-已下载源码或 Release 中的 `deploy.sh` 时，也可执行：
-
-```bash
-PUBLIC_HOST=服务器IP ./deploy.sh
-./deploy.sh status
-./deploy.sh logs server
-./deploy.sh stop
-./deploy.sh start
 ```
 
 访问 `https://服务器IP:8443`，首次使用自签名证书。数据库、JWT、AI 加密密钥在新机器首次启动时随机生成，存入 `tianqiong_secrets` 数据卷；模型、FOFA/Hunter/Shodan 等 API Key 需在界面重新配置。发布镜像不包含开发机配置或业务数据。
