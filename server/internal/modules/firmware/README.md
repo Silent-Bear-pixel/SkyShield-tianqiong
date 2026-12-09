@@ -81,6 +81,15 @@ status, excluding the component/candidate review log. Chat completion returns
 finding summaries, unresolved Wi-Fi/HTTP memory risks and a report link instead
 of repeating the full report. Evidence and completion gates are unchanged.
 
+Each exported finding retains its original structured evidence and includes the
+full saved Markdown report shown in the AI task's finding detail. Reports and
+their evidence versions are read together through the recorded graph finding ID
+and the authorized run's task ID, never matched by title. Later report edits are
+visible on the next export, including historical audits, without regenerating
+analysis or rewriting saved facts. Missing reports keep the structured detail;
+outdated reports retain the same evidence-version warning as the task view.
+Markdown and PDF use this shared rendering path.
+
 `GET .../runs/{run}/report?format=pdf` downloads the same report as a UTF-8-named
 PDF attachment; `draft=true` retains explicit draft labeling for both formats.
 The infrastructure renderer uses Goldmark GFM and a local Chromium/Chrome

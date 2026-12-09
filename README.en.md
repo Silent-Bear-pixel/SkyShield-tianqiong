@@ -16,16 +16,20 @@ The default URL is `http://127.0.0.1:3000`. Use `./local.sh status` and `./local
 
 ## Docker deployment
 
-The v0.1.0 release supports **Linux amd64 with Docker Engine 28 or newer**. Docker is the only host dependency; Compose, initialization tools, dictionaries and security tools are supplied by images.
+The v0.1.1 release supports **Linux amd64 with Docker Engine 28 or newer**. Docker is the only host dependency; Compose, initialization tools, dictionaries and security tools are supplied by images.
 
 ```bash
 docker run --rm -i -v /var/run/docker.sock:/var/run/docker.sock \
   -e PUBLIC_HOST=YOUR_SERVER_IP -e PUBLIC_PORT=8443 \
   --entrypoint /usr/local/bin/skyshield-release \
-  solder110/skyshield-bootstrap:v0.1.0 up
+  solder110/skyshield-bootstrap:v0.1.1 up
 ```
 
 Alternatively, download `deploy.sh` from the Release and run `PUBLIC_HOST=YOUR_SERVER_IP sh deploy.sh`. Use `status`, `logs server`, `stop` and `start` as script arguments. Open `https://YOUR_SERVER_IP:8443` (self-signed certificate). A fresh installation uses `admin` / `admin`; change the password after login.
+
+The actual HTTPS port follows `PUBLIC_PORT`. For example, `PUBLIC_HOST=YOUR_SERVER_IP PUBLIC_PORT=3443 sh deploy.sh` uses `https://YOUR_SERVER_IP:3443`; 8443 is the default. The portable launcher reads shell variables, while the source deployment reads `.env`.
+
+Firmware Markdown/PDF exports include the full saved report shown in the AI task finding detail. Historical audits can be exported again without rerunning analysis.
 
 Five application images and eight current-source Engine runtimes are published under `solder110/skyshield-*`. Engine packages and runtime indexes use immutable digests and GitHub OIDC signatures. The closed upstream LunaFox Agent is pulled directly from its original repository under [its own terms](NOTICE-CLOSED-ARTIFACTS.md).
 

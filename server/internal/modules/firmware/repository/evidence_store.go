@@ -121,21 +121,36 @@ func (s *Store) SaveCheck(ctx context.Context, t airuntime.TaskExecution, c app.
 	})
 }
 func (s *Store) Findings(ctx context.Context, user int, p, run string) ([]app.Finding, error) {
-	if _, e := s.GetRun(ctx, user, p, run); e != nil {
+	binding, e := s.GetRun(ctx, user, p, run)
+	if e != nil {
 		return nil, e
 	}
 	var rows []struct {
-		ID   string
-		Data json.RawMessage
+		ID                    string
+		Data                  json.RawMessage
+		Report                string
+		EvidenceVersion       int64
+		ReportEvidenceVersion int64
 	}
 	out := []app.Finding{}
-	e := s.DB.WithContext(ctx).Table("firmware_finding").Where("run_id=?", run).Order("created_at,id").Find(&rows).Error
+	// The AI task detail reads these same report fields. Join by the recorded
+	// finding ID and the authorized run's task; titles are not unique identities.
+	e = s.DB.WithContext(ctx).Table("firmware_finding AS f").
+		Select("f.id,f.data,COALESCE(a.report,'') AS report,COALESCE(a.evidence_version,0) AS evidence_version,COALESCE(a.report_evidence_version,0) AS report_evidence_version").
+		Joins("LEFT JOIN tianqiong_ai.findings AS a ON a.id=f.graph_finding_id AND a.task_id=?", binding.TaskID).
+		Where("f.run_id=?", run).Order("f.created_at,f.id").Find(&rows).Error
+	if e != nil {
+		return nil, e
+	}
 	for _, r := range rows {
 		var f app.Finding
 		if err := json.Unmarshal(r.Data, &f); err != nil {
 			return nil, err
 		}
 		f.ID = r.ID
+		if r.Report != "" {
+			f.TaskReport = &app.FindingReport{Markdown: r.Report, EvidenceVersion: r.EvidenceVersion, ReportEvidenceVersion: r.ReportEvidenceVersion}
+		}
 		out = append(out, f)
 	}
 	return out, e

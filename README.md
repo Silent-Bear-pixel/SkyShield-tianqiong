@@ -11,6 +11,8 @@
 | 本地单机 | `http://127.0.0.1:3000` | `http://服务器IP:3000` | `0.0.0.0:3000` |
 | Docker | `https://127.0.0.1:8443` | `https://服务器IP:8443` | `0.0.0.0:8443` |
 
+上表为默认端口，实际以部署时的 `PUBLIC_PORT` 为准。例如设置 `PUBLIC_PORT=3443` 后，访问 `https://服务器IP:3443`。便携入口 `deploy.sh` 从 shell 环境读取该值；源码入口 `docker.sh` 读取项目 `.env`。
+
 本地部署如需 HTTPS，可运行 `./local.sh https --host 服务器IP` 增加 `https://服务器IP:3443` 入口，并在访问电脑上信任本地 CA；详见[本地 HTTPS 配置](docs/08-本地单机部署.md#本地-https-入口)。
 
 **全新部署**的管理员账号和初始密码均为 `admin`。首次登录后请修改密码。升级或重启已有实例时，请使用该实例当前的账号密码。
@@ -21,7 +23,7 @@
 | --- | --- |
 | 资产 → 选择组织 | 查看根域名、子域名、IP 数量和资产明细。根域名详情提供层级树和可折叠拓扑，默认隐藏已识别的 CDN 节点，可按需显示。 |
 | AI 对话 → 探索链路 | 按任务阅读一次运行，查看每段的目的、来源、实际步骤及登记的发现。 |
-| 固件安全工作台 → 项目概况 / AI 任务 / 固件项目 / 固件漏洞 | 上传镜像，通过独立固件 Agent 使用 REA/Ghidra 等工具开展静态安全与合规检查，查看证据并导出六章测试报告。[部署与范围](docs/19-固件安全工作台.md) |
+| 固件安全工作台 → 项目概况 / AI 任务 / 固件项目 / 固件漏洞 | 上传镜像，通过独立固件 Agent 使用 REA/Ghidra 等工具开展静态安全与合规检查，查看证据并导出六章测试报告；Markdown/PDF 漏洞详情包含 AI 任务中最新保存的完整报告，历史项目可直接重新导出。[部署与范围](docs/19-固件安全工作台.md) |
 | AI 对话 / AI 任务 → 反连监控 | 为 SSRF 等授权测试分配独立 HTTP/HTTPS、可选 DNS 地址，查看回连证据；AI 可自动申请、等待和停止探针。 |
 | 漏洞管理 → 漏洞详情 | 分别查看漏洞名称、类型、来源和复核状态。已保存的 HTTP 请求和响应可按 Raw 格式核对。 |
 | AI 设置 → AI 通知推送 | 配置漏洞通知渠道，查看投递记录和失败原因。 |
@@ -58,7 +60,7 @@ Linux 需安装 Go 1.26.10、Node.js 22、pnpm、Python 3、PostgreSQL 和 Redis
 
 ## Docker 一键部署
 
-v0.1.0 支持 **Linux amd64、Docker Engine 28 或更新版本**。全新机器只需 Docker；Compose、证书生成、数据库初始化、默认字典和工具均由镜像提供，不需要本机 Go、Node、Python 或 OpenSSL。
+v0.1.1 支持 **Linux amd64、Docker Engine 28 或更新版本**。全新机器只需 Docker；Compose、证书生成、数据库初始化、默认字典和工具均由镜像提供，不需要本机 Go、Node、Python 或 OpenSSL。
 
 使用本仓库最新的 [deploy.sh](https://raw.githubusercontent.com/Vme18000yuan/SkyShield/main/deploy.sh)（替换服务器 IP）；单独下载该脚本即可，无需下载源码：
 
@@ -81,18 +83,18 @@ SKYSHIELD_PULL_IDLE_TIMEOUT=600 SKYSHIELD_PULL_ATTEMPTS=4 PUBLIC_HOST=服务器I
 
 镜像下载使用 **Docker daemon 的网络和代理设置**；`SKYSHIELD_HTTP_PROXY` / `SKYSHIELD_HTTPS_PROXY` 配置的是应用容器的代理，不能代替 daemon 代理。可参阅 [Docker daemon 代理配置](https://docs.docker.com/engine/daemon/proxy/)。若多次重试仍失败，请检查 daemon 到 Docker Hub 及其镜像下载节点的连接。
 
-已有 v0.1.0 的 bootstrap 镜像也可配合仓库最新 `deploy.sh` 使用这些重试功能。v0.1.0 Release 中旧的脚本附件和以下直接运行镜像的命令仍使用已发布镜像内的旧部署逻辑；重新构建并发布 bootstrap 镜像后，直接运行镜像才会包含这次改进：
+v0.1.1 的 bootstrap 镜像已包含上述重试逻辑，也可直接运行镜像部署：
 
 ```bash
 docker run --rm -i -v /var/run/docker.sock:/var/run/docker.sock \
   -e PUBLIC_HOST=服务器IP -e PUBLIC_PORT=8443 \
   --entrypoint /usr/local/bin/skyshield-release \
-  solder110/skyshield-bootstrap:v0.1.0 up
+  solder110/skyshield-bootstrap:v0.1.1 up
 ```
 
 访问 `https://服务器IP:8443`，首次使用自签名证书。数据库、JWT、AI 加密密钥在新机器首次启动时随机生成，存入 `tianqiong_secrets` 数据卷；模型、FOFA/Hunter/Shodan 等 API Key 需在界面重新配置。发布镜像不包含开发机配置或业务数据。
 
-五个应用镜像为 `solder110/skyshield-{server,frontend,bootstrap,nginx,firmware-worker}:v0.1.0`。8 个扫描引擎使用公开的 `solder110/skyshield-engine-*` 镜像，按 digest 固定并验证 GitHub OIDC 签名；闭源 Agent 仍从其上游仓库直接拉取。当前完整应用发布仅验证 Linux amd64。
+五个应用镜像为 `solder110/skyshield-{server,frontend,bootstrap,nginx,firmware-worker}:v0.1.1`。8 个扫描引擎使用公开的 `solder110/skyshield-engine-*` 镜像，按 digest 固定并验证 GitHub OIDC 签名；闭源 Agent 仍从其上游仓库直接拉取。当前完整应用发布仅验证 Linux amd64。
 
 `compose.release.yaml` 使用 Docker 网桥和命名数据卷，仅 Docker socket 需要宿主挂载。配置代理可在系统设置完成；宿主的 VPN/DNS/PAC 不会作为镜像配置复制到新机器。需要旧版宿主网络适配或从源码构建时，继续使用 `./docker.sh`。已有本地/源码部署应先备份并手动迁移密钥与数据，不要直接覆盖。[部署与迁移说明](docs/15-Docker一键部署.md)
 

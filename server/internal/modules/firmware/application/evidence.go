@@ -35,6 +35,10 @@ type Finding struct {
 	Verification   string   `json:"verification"`
 	ExploitChain   string   `json:"exploitChain"`
 	RuntimeNotes   string   `json:"runtimeNotes"`
+
+	// TaskReport is read from the linked AI finding, never from tool input or
+	// the immutable firmware evidence JSON.
+	TaskReport *FindingReport `json:"-"`
 }
 
 func (f Finding) Validate() error {

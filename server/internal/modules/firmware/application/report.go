@@ -84,6 +84,7 @@ func RenderReport(b Binding, checks []CheckResult, findings []Finding, evidence 
 		fmt.Fprintf(&out, "### 4.%d %s\n\n| 属性 | 内容 |\n| :--- | :--- |\n| 风险等级 | **%s** |\n| 可信度 | %s |\n| 验证状态 | %s |\n\n", i+1, cell(f.Name), reportSeverity(f.Severity), reportConfidence(f.Confidence), cell(reportVerification(f.Verification)))
 		fmt.Fprintf(&out, "#### 漏洞描述\n\n%s\n\n#### 漏洞产生原因\n\n%s\n\n#### 证据\n\n- **证据位置：** %s\n- **证据编号：** %s\n\n", unknown(f.Description), unknown(f.Cause), reportCode(f.Location), reportReferences(f.EvidenceIDs))
 		fmt.Fprintf(&out, "#### 影响\n\n%s\n\n#### 漏洞复现\n\n> 以下为静态推演的复现材料，**未执行**。\n\n%s\n\n#### 修复建议\n\n%s\n\n#### 进一步验证要求\n\n%s\n\n", unknown(f.Impact), reportPoC(f.PoC), unknown(f.Recommendation), unknown(f.RuntimeNotes))
+		writeFindingReport(&out, f.TaskReport)
 		if i+1 < len(findings) {
 			out.WriteString("---\n\n")
 		}

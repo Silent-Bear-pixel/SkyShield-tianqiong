@@ -119,3 +119,46 @@ func TestChatSummaryShowsRisksAndOutstandingProtocolsWithoutDumpingReport(t *tes
 		}
 	}
 }
+
+func TestReportIncludesFullTaskFindingReportAndKeepsOriginalEvidence(t *testing.T) {
+	detail := "## 根因与调用路径\n\n" + strings.Repeat("已保存的调用路径和边界分析。\n", 2000) +
+		"\n```c\nif (length < capacity) { copy(dst, src, length); }\n```\n\n" +
+		"| 参数 | 条件 |\n| --- | --- |\n| length | 需验证来源 |\n\n完整报告末尾的修复与验证要求。"
+	findings := []Finding{
+		{Name: "包含详细报告", Description: "原始漏洞描述", Cause: "原始产生原因", Location: "fixture.c:42", EvidenceIDs: []string{"fixture-evidence"}, PoC: "original reproduction", TaskReport: &FindingReport{Markdown: detail}},
+		{Name: "尚无详细报告", Description: "仅有结构化证据", Recommendation: "保留修复建议"},
+	}
+	report := RenderReport(Binding{}, nil, findings, nil)
+	if strings.Count(report.Markdown, detail) != 1 || strings.Count(report.Markdown, "#### 漏洞分析报告") != 1 {
+		t.Fatal("task report was truncated, rewritten, duplicated or attached to the wrong finding")
+	}
+	for _, part := range []string{"原始漏洞描述", "原始产生原因", "fixture.c:42", "fixture-evidence", "original reproduction", "仅有结构化证据", "保留修复建议"} {
+		if !strings.Contains(report.Markdown, part) {
+			t.Fatalf("export lost original evidence %q", part)
+		}
+	}
+	if strings.Index(report.Markdown, detail) > strings.Index(report.Markdown, "### 4.2 尚无详细报告") {
+		t.Fatal("report was associated with another finding")
+	}
+}
+
+func TestReportMatchesTaskFindingEvidenceVersionWarning(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		report  *FindingReport
+		warning bool
+	}{
+		{"missing", nil, false},
+		{"empty", &FindingReport{Markdown: " \n", EvidenceVersion: 2}, false},
+		{"current", &FindingReport{Markdown: "完整报告", EvidenceVersion: 2, ReportEvidenceVersion: 2}, false},
+		{"outdated", &FindingReport{Markdown: "完整报告", EvidenceVersion: 2, ReportEvidenceVersion: 1}, true},
+		{"unversioned", &FindingReport{Markdown: "完整报告", EvidenceVersion: 2, ReportEvidenceVersion: -1}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			report := RenderReport(Binding{}, nil, []Finding{{Name: "fixture", TaskReport: test.report}}, nil)
+			if strings.Contains(report.Markdown, "报告待更新") != test.warning {
+				t.Fatal("report warning diverged from the task's evidence version")
+			}
+		})
+	}
+}

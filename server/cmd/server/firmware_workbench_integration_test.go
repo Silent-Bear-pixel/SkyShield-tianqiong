@@ -209,6 +209,7 @@ func TestFirmwareWorkbenchPostgres(t *testing.T) {
 		t.Fatal("invalid report")
 	}
 	verifyFirmwareReportHTTP(t, f, owner, other, p.ID, run.ID, true)
+	verifyFirmwareFindingReportExport(t, f, tasks, execution, other, p.ID, run.ID, findingID)
 	proveAfterReport()
 	stale, e := f.Store.Binding(ctx, execution)
 	must(e)

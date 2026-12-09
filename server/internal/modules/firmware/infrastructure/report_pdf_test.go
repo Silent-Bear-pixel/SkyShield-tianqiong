@@ -36,8 +36,9 @@ func TestReportPDFRealBrowser(t *testing.T) {
 	var requests atomic.Int32
 	trap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { requests.Add(1); w.WriteHeader(http.StatusNoContent) }))
 	defer trap.Close()
+	findingReport := &app.FindingReport{Markdown: "## AI 任务中的完整分析\n\nTASK_REPORT_FULL_BEGIN\n\n完整输入路径、证据说明及修复建议。\n\n```c\nif (length < capacity) { copy(dst, src, length); }\n```\n\nTASK_REPORT_FULL_END"}
 	report := app.RenderReport(app.Binding{Image: app.Image{DisplayName: "隔离样例-camera.bin", SHA256: strings.Repeat("a", 64), Size: 4096}, Run: app.Run{BaselineVersion: app.BaselineVersion}}, nil,
-		[]app.Finding{{Name: "示例：缓冲区边界检查缺失", Severity: "high", Confidence: "medium", Verification: "runtime_required", Description: "从已保存的静态代码中观察到长度传递与目标容量检查不一致。", Cause: "写入前未见完整长度检查，仍需确认调用路径可达性。", Location: "src/frame.c:128", Impact: "可能造成进程崩溃，实际影响需进一步验证。", PoC: "POST /frame HTTP/1.1\nHost: isolated.example.invalid\nAuthorization: Bearer Fixture<>\n\nframe=example", Recommendation: "在写入之前校验长度、容量和整数运算边界。", RuntimeNotes: "当前仅为隔离报告样例，未执行任何复现请求。", EvidenceIDs: []string{"fixture-evidence-1"}}},
+		[]app.Finding{{Name: "示例：缓冲区边界检查缺失", Severity: "high", Confidence: "medium", Verification: "runtime_required", Description: "从已保存的静态代码中观察到长度传递与目标容量检查不一致。", Cause: "写入前未见完整长度检查，仍需确认调用路径可达性。", Location: "src/frame.c:128", Impact: "可能造成进程崩溃，实际影响需进一步验证。", PoC: "POST /frame HTTP/1.1\nHost: isolated.example.invalid\nAuthorization: Bearer Fixture<>\n\nframe=example", Recommendation: "在写入之前校验长度、容量和整数运算边界。", RuntimeNotes: "当前仅为隔离报告样例，未执行任何复现请求。", EvidenceIDs: []string{"fixture-evidence-1"}, TaskReport: findingReport}},
 		[]app.Evidence{{ID: "fixture-evidence-1", Tool: "ghidra", Status: "complete", SHA256: strings.Repeat("b", 64), TargetSHA256: strings.Repeat("a", 64)}})
 	report.Markdown += "\n![不应加载的远程图像](" + trap.URL + "/pixel)\n\n<script>fetch('" + trap.URL + "/script')</script>\n"
 	pdf, err := (&ReportPDF{}).Render(context.Background(), report)

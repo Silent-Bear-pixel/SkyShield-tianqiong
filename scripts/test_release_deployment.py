@@ -6,15 +6,19 @@ import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
+VERSION = (ROOT / 'VERSION').read_text().strip()
+TAG = 'v' + VERSION
 
 
 class PortableReleaseTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        env = {key: value for key, value in os.environ.items() if key != 'SKYSHIELD_IMAGE_TAG'}
+        env['PUBLIC_HOST'] = 'release.example'
         cls.spec = json.loads(subprocess.check_output(
             ['docker', 'compose', '--env-file', '/dev/null', '-f', str(ROOT / 'compose.release.yaml'),
              '--profile', 'tools', 'config', '--format', 'json'],
-            env={**os.environ, 'SKYSHIELD_IMAGE_TAG': 'v0.1.0', 'PUBLIC_HOST': 'release.example'}))
+            env=env))
 
     def test_images_are_sufficient_without_source_or_host_tools(self):
         self.assertNotIn('secrets', self.spec)
@@ -26,7 +30,9 @@ class PortableReleaseTest(unittest.TestCase):
                     self.assertEqual(mount['source'], '/var/run/docker.sock', name)
                     self.assertEqual(mount['target'], '/var/run/docker.sock', name)
         for name in ('server', 'frontend', 'bootstrap', 'nginx', 'firmware-worker'):
-            self.assertEqual(self.spec['services'][name]['image'], 'docker.io/solder110/skyshield-' + name + ':v0.1.0')
+            self.assertEqual(self.spec['services'][name]['image'], 'docker.io/solder110/skyshield-' + name + ':' + TAG)
+        for name in ('server', 'bootstrap', 'migrate'):
+            self.assertEqual(self.spec['services'][name]['environment']['RELEASE_VERSION'], VERSION)
 
     def test_new_install_has_no_model_or_runtime_credentials(self):
         for name, service in self.spec['services'].items():
